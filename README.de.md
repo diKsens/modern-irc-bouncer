@@ -101,6 +101,7 @@ Dasselbe geht aus jedem IRC-Client mit `/msg *bouncer`, ähnlich wie bei ZNC. Di
 | `setserver`, `addserver`, `delserver` | Server und Ersatzserver, Port wie oben |
 | `join #channel [schlüssel]`, `part #channel`, `reconnect` | Channels und Verbindung |
 | `autoop add\|remove #channel` | Operator holen lassen |
+| `unset password\|serverpassword\|account\|realname` | Gespeichertes löschen |
 | `away <text>\|off\|default` | Abwesenheit, solange kein Gerät da ist |
 | `set nick\|realname\|account\|password\|serverpassword\|opservice\|optext\|keepnick <wert>` | Einstellungen dieses Netzes |
 

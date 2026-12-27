@@ -143,5 +143,10 @@
   "Der Name \"{0}\" geht nicht: leer, doppelt, länger als 64 Zeichen, mit Punkt am Ende oder mit / : @ Rückstrich * ? < > | oder Leerzeichen.": "The name \"{0}\" is not possible: empty, used twice, longer than 64 characters, ending with a dot, or containing / : @ backslash * ? < > | or spaces.",
   "{0}/{1}: Die alten Daten \"{2}\" passen zu mehreren Nutzern und bleiben liegen. Bitte von Hand zuordnen.": "{0}/{1}: The old data \"{2}\" matches several users and stays where it is. Please assign it by hand.",
   "Unter diesem Namen liegen noch Daten eines früheren Netzes. Nimm einen anderen Namen.": "There is still data of an earlier network under this name. Choose another name.",
-  "{0} darf nicht leer (null) sein.": "{0} must not be empty (null)."
+  "{0} darf nicht leer (null) sein.": "{0} must not be empty (null).",
+  "Das letzte Netz lässt sich nicht entfernen, sonst könntest du dich nicht mehr anmelden. Lege zuerst ein anderes an.": "The last network cannot be removed, you could not log in any more. Add another one first.",
+  "Eigene Befehle und Regeln ohne $passwort sind ebenfalls entfernt.": "Own commands and rules without $passwort were removed as well.",
+  "Gelöscht.": "Deleted.",
+  "Gespeichertes löschen": "delete saved values",
+  "Nicht gesendet: An {0} geht nur /msg allein, ohne weitere Empfänger.": "Not sent: {0} only takes /msg on its own, without other recipients."
 }

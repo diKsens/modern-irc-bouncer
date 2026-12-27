@@ -65,7 +65,7 @@ public sealed partial class Network
     {
         var nick = from.Split('!')[0];
         var used = Inbox.Files().Sum(f => f.Size) + Interlocked.Read(ref _receiving);
-        if (!relay.Fits(request.Size) || request.Size <= 0 || used + request.Size > relay.InboxLimit)
+        if (!relay.Fits(request.Size) || request.Size <= 0 || request.Size > relay.InboxLimit - used)
         {
             Log.Write($"{_id}: {T("Datei von {0} passt nicht in den Eingang.", nick)}");
             return;

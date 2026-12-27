@@ -225,6 +225,8 @@ public sealed class ServerTests : IAsyncLifetime
 
         using var tcp = await listener.AcceptTcpClientAsync(_stop.Token);
         var local = ((IPEndPoint)tcp.Client.RemoteEndPoint!).Port;
+        // Erst wenn der Bouncer etwas gesendet hat, kennt sein Ident die Verbindung.
+        await new Peer(tcp, tcp.GetStream(), _stop.Token).Until("CAP LS");
         async Task<string> Ask(string query)
         {
             while (_server.Ident.Port == 0) await Task.Delay(50, _stop.Token);
@@ -375,6 +377,33 @@ public sealed class ServerTests : IAsyncLifetime
         await Say("addnetwork drei irc.invalid abc", "Port");
         await Say("set unsinn 1", "set nick");
         Assert.DoesNotContain("geheim", seen.ToString());
+
+        await Say("set password", "set nick");
+        Assert.Equal("", Saved().AccountPassword);
+        await Say("set password bleibt", "Gespeichert");
+        await Say("set password", "set nick");
+        Assert.Equal("bleibt", Saved().AccountPassword);
+        await Say("unset password", "Gelöscht");
+        Assert.Equal("", Saved().AccountPassword);
+        await Say("delnetwork test", "letzte Netz");
+
+        // Falsch adressiert geht nichts ans Netz.
+        var other = await Plain(Upstream);
+        await other.Send($"NICK z{nick[1..]}", "USER z 0 * :z", "JOIN " + channel);
+        await other.Until(" 366 ");
+        // Nach den Änderungen verbindet der Bouncer neu, erst danach kommt wieder etwas an.
+        var reached = other.Until(":bereit");
+        while (!reached.IsCompleted)
+        {
+            await device.Send("JOIN " + channel, $"PRIVMSG {channel} :bereit");
+            await Task.WhenAny(reached, Task.Delay(1000, _stop.Token));
+        }
+        await reached;
+        await device.Send($"PRIVMSG *bouncer,{channel} :set password streng", $"NOTICE *Bouncer :set password streng", $"NOTICE *modernirc,z{nick[1..]} :streng", $"PRIVMSG {channel} :danach");
+        var upstream = new StringBuilder();
+        string got;
+        do upstream.AppendLine(got = await other.Until("")); while (!got.Contains("danach"));
+        Assert.DoesNotContain("streng", upstream.ToString());
     }
 
     [Fact]

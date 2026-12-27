@@ -50,6 +50,7 @@ public sealed partial class BouncerServer
             var lost = new[] { "hasAccountPassword", "hasServerPassword" }.Any(k => (bool)before[k]! && !(bool)after[k]!);
             List<string> answer = [T("Gespeichert, der Bouncer verbindet neu.")];
             if (lost) answer.Add(T("Die Adresse hat sich geändert, deshalb sind die gespeicherten Passwörter gelöscht. Setze sie mit set password neu."));
+            if ((int)after["commands"]! < (int)before["commands"]!) answer.Add(T("Eigene Befehle und Regeln ohne $passwort sind ebenfalls entfernt."));
             return answer;
         }
         JsonArray Fallbacks() => (JsonArray)Now()["fallbacks"]!.DeepClone();
@@ -103,9 +104,17 @@ public sealed partial class BouncerServer
                     "serverpassword" => "serverPassword", "opservice" => "opService", "optext" => "opText", "keepnick" => "keepNick", _ => null,
                 };
                 if (field is null) goto default;
-                if (field == "keepNick" && value is not ("on" or "off") || field == "nick" && value.Length == 0) goto default;
+                if (value.Length == 0 || field == "keepNick" && value is not ("on" or "off")) goto default;
                 Do("setNetwork", (field, field == "keepNick" ? JsonValue.Create(value == "on") : JsonValue.Create(value)));
                 return Saved();
+            case "unset" when count == 1:
+                string? removed = words[1].ToLowerInvariant() switch
+                {
+                    "password" => "accountPassword", "serverpassword" => "serverPassword", "account" => "account", "realname" => "realName", _ => null,
+                };
+                if (removed is null) goto default;
+                Do("setNetwork", (removed, null));
+                return [T("Gelöscht.")];
             case "away" when count >= 1:
                 var message = text.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries)[1].Trim();
                 Do("setNetwork", ("away", message.ToLowerInvariant() switch { "off" => JsonValue.Create(""), "default" => null, _ => JsonValue.Create(message) }));
@@ -127,7 +136,7 @@ public sealed partial class BouncerServer
             default:
                 // Bekannter Befehl, falsch benutzt: die Hilfe zeigen. Alles andere übernimmt Commands.
                 return command is "networks" or "status" or "addnetwork" or "delnetwork" or "rename" or "setserver" or "addserver" or "delserver"
-                    or "set" or "away" or "autoop" or "join" or "part" or "reconnect" or "jump" ? ManageHelp : null;
+                    or "set" or "unset" or "away" or "autoop" or "join" or "part" or "reconnect" or "jump" ? ManageHelp : null;
         }
     }
 
@@ -140,6 +149,7 @@ public sealed partial class BouncerServer
         "autoop add|remove <#channel>: " + T("Operator holen lassen"),
         "away <text>|off|default: " + T("Abwesenheit, solange kein Gerät da ist"),
         "set nick|realname|account|password|serverpassword|opservice|optext|keepnick <wert>: " + T("Einstellungen dieses Netzes"),
+        "unset password|serverpassword|account|realname: " + T("Gespeichertes löschen"),
     ];
 
     /// <summary>Wie bei ZNC: "+6697" mit TLS, "6667" ohne. Ohne Angabe 6697 mit TLS.</summary>
