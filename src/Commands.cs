@@ -44,7 +44,7 @@ public static class Commands
                 if (files.Count == 0) return [T("Der Eingang ist leer.")];
                 return files.Select(f => T("{0} von {1}, {2} Bytes, {3}", f.Name, f.Sender.Split('!')[0], f.Size, f.Received.ToLocalTime().ToString("yyyy-MM-dd HH:mm")));
             default:
-                return ["pair: " + T("neues Gerät koppeln"), "devices: " + T("gekoppelte Geräte"), "revoke <name>: " + T("Gerät sperren"),
+                return [.. BouncerServer.ManageHelp, "pair: " + T("neues Gerät koppeln"), "devices: " + T("gekoppelte Geräte"), "revoke <name>: " + T("Gerät sperren"),
                     "accept [add|remove <nick|nick!user@host|account:name>]: " + T("Dateien ohne Gerät annehmen"), "files: " + T("angenommene Dateien"), "scripts [reload]: " + T("Skripte des Bouncers"), "run [#channel] <befehl> [text]: " + T("Befehl eines Skripts aufrufen")];
         }
     }

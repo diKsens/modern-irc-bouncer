@@ -91,6 +91,21 @@ Du brauchst dafür beim Dienst die Berechtigung für den Channel. `accountPasswo
 
 Modern IRC Client kann Netze, Channels, Auto-OP, Away, Ersatzserver (`fallbacks`), Geräte und Skripte auch aus dem Client verwalten. Jeder Nutzer sieht nur seine eigenen Netze, Passwörter gibt der Bouncer nie heraus. Ändert sich die Serveradresse, müssen sie neu eingegeben werden. Dabei schreibt der Bouncer `bouncer.json` neu (ohne Kommentare, die vorige Fassung bleibt als `.bak`). Wer sich anmelden darf, kann den Bouncer mit beliebigen Serveradressen verbinden, gib Zugänge also nur Leuten, denen du vertraust.
 
+Dasselbe geht aus jedem IRC-Client mit `/msg *bouncer`, ähnlich wie bei ZNC. Die Befehle gelten für das Netz, mit dem du gerade verbunden bist.
+
+| Befehl | Wirkung |
+|---|---|
+| `help`, `networks`, `status` | Alle Befehle, alle Netze, Stand dieses Netzes |
+| `addnetwork <name> <host> [[+]port] [nick]` | Neues Netz; `+` steht für TLS, ohne Port 6697 mit TLS |
+| `delnetwork <name>`, `rename <name>` | Entfernen oder umbenennen |
+| `setserver`, `addserver`, `delserver` | Server und Ersatzserver, Port wie oben |
+| `join #channel [schlüssel]`, `part #channel`, `reconnect` | Channels und Verbindung |
+| `autoop add\|remove #channel` | Operator holen lassen |
+| `away <text>\|off\|default` | Abwesenheit, solange kein Gerät da ist |
+| `set nick\|realname\|account\|password\|serverpassword\|opservice\|optext\|keepnick <wert>` | Einstellungen dieses Netzes |
+
+Was du tippst, auch ein Passwort, kann im Fenster und in den Logs deines Clients stehen bleiben. Beim Fenster in Modern IRC Client passiert das nicht.
+
 ## Ident
 
 Ohne Ident zeigt ein Netz den Nutzernamen mit Tilde (`~anna`). Mit `"ident": { "port": 113 }` in `bouncer.json`, der Portfreigabe `113:113` in `compose.yml` und offenem TCP-Port 113 in der Firewall beantwortet der Bouncer die Rückfrage des Netzes. Er nennt den Namen nur für seine eigenen Verbindungen und nur dem Server am anderen Ende, allen anderen antwortet er nicht. Außerhalb von Docker braucht Port 113 das Recht, niedrige Ports zu öffnen.

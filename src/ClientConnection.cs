@@ -136,7 +136,7 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
                 }
                 else if (m.Command == "PRIVMSG" && m[0].Equals(Commands.Target, StringComparison.OrdinalIgnoreCase) && !IsScript)
                 {
-                    foreach (var answer in Commands.Run(server, _account, network, fingerprint, m[1]))
+                    foreach (var answer in server.Manage(this, network, m[1]) ?? Commands.Run(server, _account, network, fingerprint, m[1]))
                         Send($":{Commands.Target}!bouncer@{Network.ServerName} NOTICE {network.Nick} :{answer}");
                 }
                 else if (m.Command == "CAP") OnCapability(m, network.Nick);

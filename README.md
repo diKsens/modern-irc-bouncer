@@ -91,6 +91,21 @@ The bouncer picks up changes to `bouncer.json`, including those made by `adduser
 
 Modern IRC Client can also manage networks, channels, auto-op, away, fallback servers (`fallbacks`), devices and scripts. Each user only sees their own networks, and the bouncer never hands out passwords. When the server address changes they have to be entered again. Doing this rewrites `bouncer.json` (without comments, the previous version is kept as `.bak`). Anyone who can log in can point the bouncer at any server address, so only give accounts to people you trust.
 
+The same works from any IRC client with `/msg *bouncer`, much like ZNC. The commands apply to the network you are connected to.
+
+| Command | Effect |
+|---|---|
+| `help`, `networks`, `status` | All commands, all networks, state of this one |
+| `addnetwork <name> <host> [[+]port] [nick]` | New network; `+` means TLS, without a port 6697 with TLS |
+| `delnetwork <name>`, `rename <name>` | Remove or rename |
+| `setserver`, `addserver`, `delserver` | Server and fallback servers, same port syntax |
+| `join #channel [key]`, `part #channel`, `reconnect` | Channels and connection |
+| `autoop add\|remove #channel` | Get operator status |
+| `away <text>\|off\|default` | Away while no device is connected |
+| `set nick\|realname\|account\|password\|serverpassword\|opservice\|optext\|keepnick <value>` | Settings of this network |
+
+What you type, including a password, may stay in your client's window and logs. The window in Modern IRC Client avoids that.
+
 ## Ident
 
 Without ident a network shows the user name with a tilde (`~anna`). With `"ident": { "port": 113 }` in `bouncer.json`, the port mapping `113:113` in `compose.yml` and TCP port 113 open in the firewall, the bouncer answers the network's query. It names the user only for its own connections and only to the server at the other end; everyone else gets no answer. Outside Docker, port 113 needs the right to open low ports.

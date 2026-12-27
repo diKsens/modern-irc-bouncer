@@ -321,6 +321,62 @@ public sealed class ServerTests : IAsyncLifetime
         return new { name = "test", host, port, tls = false, nick, channels };
     }
 
+    [Fact]
+    public async Task Networks_are_managed_with_commands_to_the_bouncer()
+    {
+        if (Upstream is null) return;
+        var nick = "c" + Random.Shared.Next(10000, 99999);
+        var channel = "#" + nick;
+        var (host, port) = (Upstream.Split(':')[0], int.Parse(Upstream.Split(':')[1]));
+        var network = new { name = "test", host, port, tls = false, nick, accountPassword = "sehrgeheim" };
+        var users = new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { network } } };
+        Start(users, tls: false);
+        var config = Path.Combine(_folder, "bouncer.json");
+        File.WriteAllText(config, JsonSerializer.Serialize(new { listen = new { address = "127.0.0.1", port = 6697 }, users, dcc = new { address = "" } }));
+        _server!.ConfigPath = config;
+        var device = await Login("anna/test:geheim123");
+
+        var seen = new StringBuilder();
+        async Task<string> Say(string command, string expected)
+        {
+            await device.Send("PRIVMSG *bouncer :" + command);
+            string line;
+            try { do seen.AppendLine(line = await device.Until("*bouncer!")); while (!line.Contains(expected)); }
+            catch (OperationCanceledException) { throw new Exception(command + " ohne " + expected + "\n" + seen); }
+            return line;
+        }
+        NetworkConfig Saved(string name = "test") => BouncerConfig.Parse(File.ReadAllText(config)).Users[0].Networks.Single(n => n.Name == name);
+
+        await Say("help", "addnetwork");
+        await Say("help", "pair:");
+        await Say("join " + channel, channel);
+        await device.Until(" 366 ");
+        await Say("autoop add " + channel, "Gespeichert");
+        await Say("away bin weg", "Gespeichert");
+        Assert.Equal(("bin weg", channel), (Saved().Away, Saved().AutoOp.Single()));
+        await Say("away default", "Gespeichert");
+        await Say("autoop remove " + channel, "Gespeichert");
+        Assert.Null(Saved().Away);
+        Assert.Empty(Saved().AutoOp);
+        await Say("status", "Abwesend");
+
+        await Say("addnetwork zwei irc.invalid 6667", "ohne TLS");
+        Assert.Equal((6667, false, nick), (Saved("zwei").Port, Saved("zwei").Tls, Saved("zwei").Nick));
+        await Say("networks", "zwei: irc.invalid:6667");
+        await Say("delnetwork zwei", "entfernt");
+        await Say("delnetwork zwei", "gibt es nicht");
+
+        await Say("addserver irc.invalid +7000", "Passwörter gelöscht");
+        Assert.Equal(("irc.invalid", 7000, true, ""), (Saved().Fallbacks[0].Host, Saved().Fallbacks[0].Port, Saved().Fallbacks[0].Tls, Saved().AccountPassword));
+        await Say("set password neu und geheim", "Gespeichert");
+        Assert.Equal("neu und geheim", Saved().AccountPassword);
+        await Say("delserver irc.invalid", "Passwörter gelöscht");
+        Assert.Empty(Saved().Fallbacks);
+        await Say("addnetwork drei irc.invalid abc", "Port");
+        await Say("set unsinn 1", "set nick");
+        Assert.DoesNotContain("geheim", seen.ToString());
+    }
+
     private async Task<Peer> Connect(X509Certificate2? certificate = null, bool tls = false)
     {
         var tcp = new TcpClient();
