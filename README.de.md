@@ -4,7 +4,7 @@
 
 Ein Bouncer für [Modern IRC Client](https://github.com/diKsens/modern-irc-client), der auch mit anderen IRC-Clients geht. Er bleibt mit deinen Netzen verbunden, während deine Geräte kommen und gehen.
 
-**Früher Stand.** Verbinden und Anmelden gehen. Verpasste Nachrichten hebt er **noch nicht** auf. Als Nächstes kommen Archiv mit Suche, gemeinsamer Lesestand und ein DCC-Relais.
+**Früher Stand**, noch nicht im Alltag erprobt. Als Nächstes kommt ein DCC-Relais.
 
 ## Was geht
 
@@ -12,6 +12,8 @@ Ein Bouncer für [Modern IRC Client](https://github.com/diKsens/modern-irc-clien
 - Mehrere Geräte gleichzeitig, jedes sieht Channels, Topics, Nutzerlisten und was die anderen schreiben
 - Anmeldung mit Passwort, Client-Zertifikat oder beidem
 - `server-time` für Clients, die es anfordern
+- Liefert jedem Gerät nach, was es verpasst hat
+- Archiv mit Suche und gemeinsamer Lesestand (mit Modern IRC Client)
 - Nach 5 falschen Anmeldungen ist eine Adresse 10 Minuten gesperrt
 
 ## Einrichten
@@ -50,6 +52,12 @@ openssl x509 -in client.pem -noout -fingerprint -sha256
 ```
 
 Den Fingerabdruck beim Nutzer unter `certificates` eintragen. Dann reicht `nutzer/netz` ohne Passwort (Serverpasswort oder SASL EXTERNAL). Ohne `passwordHash` geht nur noch das Zertifikat.
+
+## Archiv
+
+Nachrichten liegen je Netz in SQLite unter `data/archive/`. Wer den Server verwaltet, kann sie lesen. CTCP (auch verschlüsselte Nachrichten) und Nachrichten an oder von Diensten wie NickServ werden nicht gespeichert. Nutzen mehrere Geräte dasselbe Passwort, gib jedem einen Namen, damit der Bouncer weiß, was es verpasst hat: `nutzer/netz@handy:passwort`. Gekoppelte Geräte erkennt er am Zertifikat.
+
+`/msg *modernirc status`, `keep 90` (Tage, `0` alles), `exclude #channel`, `include #channel`, `off`, `on`. Ausgenommene Nachrichten bleiben 2 Tage, nur um sie deinen Geräten nachzuliefern.
 
 ## Lizenz
 

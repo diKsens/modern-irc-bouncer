@@ -44,5 +44,17 @@
   "Gerät sperren": "revoke a device",
   "{0}: neues Gerät gekoppelt von {1}": "{0}: new device paired from {1}",
   "Der Code ist falsch oder abgelaufen.": "The code is wrong or has expired.",
-  "Den Nutzer gibt es nicht, oder TLS fehlt.": "No such user, or TLS is missing."
+  "Den Nutzer gibt es nicht, oder TLS fehlt.": "No such user, or TLS is missing.",
+  "Das Archiv geht nicht: {0}": "The archive does not work: {0}",
+  "Es gibt kein Archiv.": "There is no archive.",
+  "Archiv {0}: {1} Nachrichten seit {2}, Aufbewahrung {3}. Ausgenommen: {4}": "Archive {0}: {1} messages since {2}, kept {3}. Excluded: {4}",
+  "aus": "off",
+  "an": "on",
+  "unbegrenzt": "forever",
+  "{0} Tage": "{0} days",
+  "Archiv ist aus.": "Archive is off.",
+  "Archiv ist an.": "Archive is on.",
+  "Aufbewahrung: {0}": "Retention: {0}",
+  "{0} kommt nicht mehr ins Archiv.": "{0} is no longer archived.",
+  "{0} kommt wieder ins Archiv.": "{0} is archived again."
 }

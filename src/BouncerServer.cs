@@ -31,7 +31,7 @@ public sealed class BouncerServer
         Devices = new DeviceStore(dataFolder);
         var store = new ChannelStore(Path.Combine(dataFolder, "channels.json"));
         foreach (var user in config.Users)
-            _users[user.Name] = (user, user.Networks.ToDictionary(n => n.Name, n => new Network(user.Name, n, store), StringComparer.OrdinalIgnoreCase));
+            _users[user.Name] = (user, user.Networks.ToDictionary(n => n.Name, n => new Network(user.Name, n, store, dataFolder), StringComparer.OrdinalIgnoreCase));
         if (config.UsesTls) LoadCertificate(); // Fehler gleich beim Start zeigen.
         _listener = new TcpListener(config.ListenAddress, config.Listen.Port);
         if (config.Listen.Address == "*") _listener.Server.DualMode = true;
@@ -71,6 +71,9 @@ public sealed class BouncerServer
         catch (OperationCanceledException) { }
         finally { _listener.Stop(); }
         await Task.WhenAll(networks);
+        // Erst wenn alle Geräte abgemeldet sind, ist ihr Stand gespeichert.
+        for (var i = 0; i < MaxConnections; i++) await _connections.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+        foreach (var network in _users.Values.SelectMany(u => u.Networks.Values)) network.Dispose();
     }
 
     private async Task ServeAsync(TcpClient client, CancellationToken ct)

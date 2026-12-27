@@ -1,0 +1,186 @@
+using System.Text.RegularExpressions;
+using Microsoft.Data.Sqlite;
+
+namespace IrcClient.Bouncer;
+
+public sealed record Message(long Id, long Time, string Target, string Nick, string Kind, string Text);
+
+/// <summary>
+/// Die Nachrichten eines Netzes in einer SQLite-Datei: zum Nachliefern und zum Suchen.
+/// Was nicht ins Archiv soll (ausgeschaltet oder ausgenommen), liegt nur zum Nachliefern kurz darin.
+/// Alle Aufrufe kommen nacheinander, dafür sorgt das <see cref="Network"/>.
+/// </summary>
+public sealed partial class Archive : IDisposable
+{
+    private const long Day = 24 * 60 * 60 * 1000L;
+    private const int ShortStay = 2;
+    private const string Columns = "id, time, target, nick, kind, plain";
+
+    private readonly SqliteConnection _db;
+    private long _pruned;
+
+    // Formatcodes von mIRC und Terminals, sie würden die Suche zerschneiden.
+    [GeneratedRegex("\u0003(\\d{1,2}(,\\d{1,2})?)?|\u0004([0-9a-fA-F]{6}(,[0-9a-fA-F]{6})?)?|[\u0002\u000f\u0011\u0016\u001d\u001e\u001f]")]
+    private static partial Regex Formatting();
+
+    public Archive(string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        _db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+        _db.Open();
+        // Sonst könnten auch andere Konten auf dem Rechner mitlesen.
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        _db.CreateFunction("has", (string text, string word) => text.Contains(word, StringComparison.CurrentCultureIgnoreCase), isDeterministic: true);
+        Execute("""
+            PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+            CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, target TEXT NOT NULL,
+                key TEXT NOT NULL, nick TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, plain TEXT NOT NULL, keep INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS messages_key ON messages(key, time, id);
+            CREATE INDEX IF NOT EXISTS messages_time ON messages(time);
+            CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS marks(key TEXT PRIMARY KEY, target TEXT NOT NULL, time INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS seen(device TEXT PRIMARY KEY, id INTEGER NOT NULL);
+            CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(plain, content='messages', content_rowid='id', tokenize='trigram');
+            CREATE TRIGGER IF NOT EXISTS messages_added AFTER INSERT ON messages
+                BEGIN INSERT INTO search(rowid, plain) VALUES (new.id, new.plain); END;
+            CREATE TRIGGER IF NOT EXISTS messages_removed AFTER DELETE ON messages
+                BEGIN INSERT INTO search(search, rowid, plain) VALUES ('delete', old.id, old.plain); END;
+            """);
+    }
+
+    public void Dispose() => _db.Dispose();
+
+    // ---- Einstellungen ----
+
+    public string Setting(string name, string otherwise = "") => Scalar("SELECT value FROM settings WHERE name = $0", name) as string ?? otherwise;
+
+    public void Set(string name, string value) => Execute("INSERT OR REPLACE INTO settings VALUES ($0, $1)", name, value);
+
+    public HashSet<string> Excluded() => [.. Setting("excluded").Split(' ', StringSplitOptions.RemoveEmptyEntries)];
+
+    public void Prune()
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        Execute("DELETE FROM messages WHERE keep = 0 AND time < $0", now - ShortStay * Day);
+        if (int.TryParse(Setting("days", "0"), out var days) && days > 0) Execute("DELETE FROM messages WHERE time < $0", now - days * Day);
+        _pruned = now;
+    }
+
+    // ---- Schreiben ----
+
+    public void Add(string target, string nick, string kind, string text)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var key = target.ToLowerInvariant();
+        var keep = Setting("off").Length == 0 && !Excluded().Contains(key);
+        Execute("INSERT INTO messages(time, target, key, nick, kind, text, plain, keep) VALUES ($0, $1, $2, $3, $4, $5, $6, $7)",
+            now, target, key, nick, kind, text, Formatting().Replace(text, ""), keep ? 1 : 0);
+        if (now - _pruned > Day) Prune();
+    }
+
+    // ---- Lesestand und Nachliefern ----
+
+    public void Mark(string target, long time) => Execute("INSERT OR REPLACE INTO marks VALUES ($0, $1, $2)", target.ToLowerInvariant(), target, time);
+
+    public List<(string Target, long Time)> Marks()
+    {
+        using var command = Command("SELECT target, time FROM marks ORDER BY time DESC LIMIT 500");
+        using var reader = command.ExecuteReader();
+        var marks = new List<(string, long)>();
+        while (reader.Read()) marks.Add((reader.GetString(0), reader.GetInt64(1)));
+        return marks;
+    }
+
+    public long LastId => Scalar("SELECT coalesce(max(id), 0) FROM messages") is long id ? id : 0;
+
+    /// <returns>Bis wohin das Gerät schon alles hat, null bei einem neuen.</returns>
+    public long? Seen(string device) => Scalar("SELECT id FROM seen WHERE device = $0", device) as long?;
+
+    public void SetSeen(string device, long id) => Execute("INSERT OR REPLACE INTO seen VALUES ($0, $1)", device, id);
+
+    /// <summary>Was nach <paramref name="after"/> kam, je Gespräch höchstens die neuesten <paramref name="perChat"/>, älteste zuerst. Mit dem Originaltext.</summary>
+    public List<Message> Since(long after, int perChat) => Read("""
+        SELECT id, time, target, nick, kind, text FROM
+            (SELECT *, row_number() OVER (PARTITION BY key ORDER BY id DESC) AS place FROM messages WHERE id > $0)
+        WHERE place <= $1 ORDER BY id
+        """, after, perChat);
+
+    // ---- Suchen ----
+
+    /// <summary>Die neuesten Nachrichten, die alle Wörter enthalten.</summary>
+    public List<Message> Search(IReadOnlyList<string> words, string target, int limit)
+    {
+        var where = new List<string> { "keep = 1" };
+        var values = new List<object>();
+        // Die Dreiergruppen finden auch Wortteile, kürzere Wörter brauchen den langen Weg.
+        var indexed = words.Where(w => w.Length >= 3).ToList();
+        if (indexed.Count > 0)
+        {
+            where.Add($"id IN (SELECT rowid FROM search WHERE search MATCH ${values.Count})");
+            values.Add(string.Join(' ', indexed.Select(w => $"\"{w.Replace("\"", "\"\"")}\"")));
+        }
+        foreach (var word in words.Except(indexed))
+        {
+            where.Add($"has(plain, ${values.Count})");
+            values.Add(word);
+        }
+        if (target.Length > 0)
+        {
+            where.Add($"key = ${values.Count}");
+            values.Add(target.ToLowerInvariant());
+        }
+        values.Add(limit);
+        return Read($"SELECT {Columns} FROM messages WHERE {string.Join(" AND ", where)} ORDER BY time DESC, id DESC LIMIT ${values.Count - 1}", [.. values]);
+    }
+
+    /// <summary>Eine Nachricht mit den Zeilen davor und danach im selben Gespräch.</summary>
+    public List<Message> Around(long id, int span)
+    {
+        using var command = Command("SELECT key, time FROM messages WHERE id = $0 AND keep = 1", id);
+        using var reader = command.ExecuteReader();
+        if (!reader.Read()) return [];
+        var (key, time) = (reader.GetString(0), reader.GetInt64(1));
+        var before = Before(key, time, id, span);
+        before.Reverse();
+        return [.. before, .. Read($"SELECT {Columns} FROM messages WHERE keep = 1 AND key = $0 AND (time, id) >= ($1, $2) ORDER BY time, id LIMIT $3", key, time, id, span + 1)];
+    }
+
+    /// <summary>Die neuesten Nachrichten eines Gesprächs, die vor der genannten liegen.</summary>
+    public List<Message> Before(string target, long time, long id, int limit) =>
+        Read($"SELECT {Columns} FROM messages WHERE keep = 1 AND key = $0 AND (time, id) < ($1, $2) ORDER BY time DESC, id DESC LIMIT $3", target.ToLowerInvariant(), time, id, limit);
+
+    public (long Count, long? Oldest) Status() =>
+        (Scalar("SELECT count(*) FROM messages WHERE keep = 1") is long count ? count : 0, Scalar("SELECT min(time) FROM messages WHERE keep = 1") as long?);
+
+    // ---- SQLite ----
+
+    private SqliteCommand Command(string sql, params object[] values)
+    {
+        var command = _db.CreateCommand();
+        command.CommandText = sql;
+        for (var i = 0; i < values.Length; i++) command.Parameters.AddWithValue($"${i}", values[i]);
+        return command;
+    }
+
+    private void Execute(string sql, params object[] values)
+    {
+        using var command = Command(sql, values);
+        command.ExecuteNonQuery();
+    }
+
+    private object? Scalar(string sql, params object[] values)
+    {
+        using var command = Command(sql, values);
+        return command.ExecuteScalar() is var result && result is DBNull ? null : result;
+    }
+
+    private List<Message> Read(string sql, params object[] values)
+    {
+        using var command = Command(sql, values);
+        using var reader = command.ExecuteReader();
+        var rows = new List<Message>();
+        while (reader.Read()) rows.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5)));
+        return rows;
+    }
+}

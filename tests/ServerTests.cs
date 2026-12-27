@@ -166,6 +166,52 @@ public sealed class ServerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Keeps_what_a_device_missed_and_can_search_it()
+    {
+        if (Upstream is null) return;
+        var nick = "b" + Random.Shared.Next(10000, 99999);
+        var channel = "#" + nick;
+        var other = nick + "o";
+        var hash = Passwords.Hash("geheim123");
+        Start(new[]
+        {
+            new { name = "anna", passwordHash = hash, networks = new[] { Network(nick, channel) } },
+            new { name = "bert", passwordHash = hash, networks = new[] { Network(other, channel) } },
+        }, tls: false);
+
+        var laptop = await Login("anna/test@laptop:geheim123");
+        await laptop.Until($"366 {nick} {channel}");
+        var bert = await Login("bert/test:geheim123");
+        await bert.Until($"366 {other} {channel}");
+        await laptop.Send("QUIT");
+        await Assert.ThrowsAnyAsync<IOException>(() => laptop.Until("nie"));
+
+        await bert.Send($"PRIVMSG {channel} :verpasste \u0002Nachricht\u0002", $"PRIVMSG {nick} :privat für dich", "PRIVMSG NickServ :IDENTIFY geheim");
+        await Task.Delay(1000);
+
+        var back = await Connect();
+        await back.Send("CAP REQ :server-time", "PASS :anna/test@laptop:geheim123", "NICK a", "USER a 0 * :a", "CAP END");
+        var missed = await back.Until("verpasste");
+        Assert.StartsWith("@time=", missed);
+        Assert.Contains($" PRIVMSG {channel} :verpasste \u0002Nachricht", missed);
+        await back.Until($" PRIVMSG {nick} :privat für dich");
+
+        await back.Send("PRIVMSG *modernirc :HELLO 1");
+        await back.Until(":HELLO 3");
+        await back.Send($"PRIVMSG *modernirc :READ {channel}", "PRIVMSG *modernirc :SEARCH 7 10 * nachricht");
+        var hit = await back.Until("HIT 7 ");
+        Assert.EndsWith($"{channel} {other} msg verpasste Nachricht", hit);
+        await back.Until("END 7 0");
+
+        // Ein anderes Gerät erfährt den Lesestand.
+        var phone = await Login("anna/test@phone:geheim123");
+        await phone.Send("PRIVMSG *modernirc :HELLO 1");
+        await phone.Until($" {channel}");
+        await phone.Send("PRIVMSG *modernirc :status");
+        Assert.Contains("2 ", await phone.Until("Arch"));
+    }
+
+    [Fact]
     public async Task Pairs_a_device_once_and_can_revoke_it()
     {
         if (Upstream is null) return;

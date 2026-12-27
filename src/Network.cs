@@ -10,7 +10,7 @@ namespace IrcClient.Bouncer;
 /// Die dauerhafte Verbindung eines Nutzers zu einem Netz samt allem, was ein neu angemeldetes Gerät erfahren muss.
 /// Zustand und Geräteliste ändern sich nur unter <see cref="_gate"/>.
 /// </summary>
-public sealed class Network
+public sealed partial class Network : IDisposable
 {
     public const string ServerName = "modern-irc-bouncer";
     private const int QueueLimit = 500;
@@ -43,8 +43,9 @@ public sealed class Network
     private bool _registered;
     private int _nickAttempts;
 
-    public Network(string user, NetworkConfig config, ChannelStore store)
+    public Network(string user, NetworkConfig config, ChannelStore store, string dataFolder)
     {
+        _archive = new Archive(Path.Combine(dataFolder, "archive", $"{user}_{config.Name}.db".ToLowerInvariant()));
         _config = config;
         _store = store;
         _id = $"{user}/{config.Name}".ToLowerInvariant();
@@ -74,13 +75,19 @@ public sealed class Network
             if (!_registered) client.Notice(Nick, T("Der Bouncer ist gerade nicht mit {0} verbunden und versucht es weiter.", _config.Name));
 
             foreach (var room in _rooms.Values) Describe(client, room);
+            // Ohne Netz sind die Channels noch nicht betreten, dann beim nächsten Mal.
+            if (_registered) Replay(client);
             _clients.Add(client);
         }
     }
 
     public void Detach(ClientConnection client)
     {
-        lock (_gate) _clients.Remove(client);
+        lock (_gate)
+        {
+            // Wer alles Verpasste bekommen hat, hat auch alles bis jetzt gesehen.
+            if (_clients.Remove(client) && client.CaughtUp) Try(archive => archive.SetSeen(client.DeviceId, archive.LastId));
+        }
     }
 
     /// <summary>Beitritt, Topic und Namensliste, so wie der Server sie beim Betreten schickt.</summary>
@@ -116,6 +123,13 @@ public sealed class Network
     {
         lock (_gate)
         {
+            // Fragen an den Bouncer gehen nicht ins Netz und auch ohne Verbindung.
+            if (m.Command == "PRIVMSG" && m[0].Equals(Module, StringComparison.OrdinalIgnoreCase))
+            {
+                Ask(client, m[1]);
+                return;
+            }
+
             if (!_registered || _queue is null)
             {
                 client.Notice(Nick, T("Nicht gesendet: Der Bouncer ist gerade nicht mit {0} verbunden.", _config.Name));
@@ -139,7 +153,10 @@ public sealed class Network
             // Die anderen Geräte sollen sehen, was dieses geschrieben hat. Der Server schickt es nicht zurück.
             if (m.Command is "PRIVMSG" or "NOTICE" && m.Parameters.Count >= 2)
                 foreach (var target in m[0].Split(',', StringSplitOptions.RemoveEmptyEntries))
+                {
                     Broadcast($":{Self} {m.Command} {target} :{m[1]}", except: client);
+                    Store(target, Nick, m.Command, m[1]);
+                }
         }
     }
 
@@ -325,6 +342,15 @@ public sealed class Network
 
     // ---- Zustand ----
 
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _archive?.Dispose();
+            _archive = null;
+        }
+    }
+
     private bool IsMe(string? nick) => nick is not null && _features.Same(nick, Nick);
 
     private Room? Find(string channel) => _rooms.GetValueOrDefault(_features.Fold(channel));
@@ -336,6 +362,11 @@ public sealed class Network
         if (IsMe(m.Nick) && m.IsFromUser) _userHost = m.Prefix![(m.Prefix!.IndexOf('!') + 1)..];
         switch (m.Command)
         {
+            case "PRIVMSG" or "NOTICE" when m.IsFromUser && !IsMe(m.Nick):
+                // Gespeichert wird unter dem Channel oder, privat, unter dem Gegenüber.
+                if (_features.IsChannel(m[0])) Store(m[0], m.Nick!, m.Command, m[1]);
+                else if (IsMe(m[0])) Store(m.Nick!, m.Nick!, m.Command, m[1]);
+                break;
             case "001" or "002" or "003" or "004" or "005":
                 if (m.Command == "001")
                 {

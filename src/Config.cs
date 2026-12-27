@@ -99,7 +99,7 @@ public sealed class BouncerConfig
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var name in names)
-            if (name.Length == 0 || name.AsSpan().IndexOfAny("/:@ \r\n\0") >= 0 || !seen.Add(name))
+            if (name.Length == 0 || name.AsSpan().IndexOfAny("/\\:@ \r\n\0") >= 0 || !seen.Add(name))
                 throw Wrong(T("Der Name \"{0}\" ist leer, doppelt oder enthält / : @ oder Leerzeichen.", name));
     }
 

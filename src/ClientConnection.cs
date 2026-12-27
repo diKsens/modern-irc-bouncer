@@ -29,12 +29,18 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
     private string _account = "";
 
     public string Fingerprint => fingerprint;
+    public bool HasServerTime => _serverTime;
+    /// <summary>Unter diesem Namen merkt sich der Bouncer, was das Gerät schon hat.</summary>
+    public string DeviceId { get; private set; } = "";
+    /// <summary>Ob das Gerät alles Verpasste bekommen hat.</summary>
+    public bool CaughtUp { get; set; }
 
     public void Close() => _closed.Cancel();
 
-    public void Send(string line)
+    /// <param name="time">Wann die Nachricht kam, ohne Angabe jetzt.</param>
+    public void Send(string line, DateTimeOffset? time = null)
     {
-        if (_serverTime) line = $"@time={DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture)} {line}";
+        if (_serverTime) line = $"@time={(time ?? DateTimeOffset.UtcNow).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture)} {line}";
         // Wer nicht mehr abholt, wird getrennt, statt den Speicher zu füllen.
         if (!_outgoing.Writer.TryWrite(line)) _closed.Cancel();
     }
@@ -65,12 +71,16 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
                         break;
                     }
                     if (!OnRegistration(m)) continue;
-                    if (await server.LoginAsync(remote, fingerprint, _saslLogin ?? PasswordLogin(), idle.Token) is not { } found)
+                    var login = _saslLogin ?? PasswordLogin();
+                    if (await server.LoginAsync(remote, fingerprint, login, idle.Token) is not { } found)
                     {
                         Send($":{Network.ServerName} 464 {_nick} :{T("Anmeldung abgelehnt. Erwartet wird nutzer/netz:passwort oder ein hinterlegtes Zertifikat.")}");
                         break;
                     }
                     (_account, network) = found;
+                    // Das Zertifikat kennt das Gerät am besten, sonst der Name aus "nutzer/netz@gerät".
+                    var at = login.Login.IndexOf('@');
+                    DeviceId = fingerprint.Length > 0 ? fingerprint : at >= 0 ? "@" + login.Login[(at + 1)..].ToLowerInvariant() : "";
                     idle.CancelAfter(IdleLimit);
                     network.Attach(this);
                     _ = KeepAliveAsync(linked.Token);

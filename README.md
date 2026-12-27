@@ -4,7 +4,7 @@
 
 A bouncer for [Modern IRC Client](https://github.com/diKsens/modern-irc-client) that also works with other IRC clients. It stays connected to your networks while your devices come and go.
 
-**Early state.** It connects and lets you log in. It does **not yet** keep messages you missed. Archive with search, shared read state and a DCC relay are next.
+**Early state**, not yet in daily use. A DCC relay is next.
 
 ## What works
 
@@ -12,6 +12,8 @@ A bouncer for [Modern IRC Client](https://github.com/diKsens/modern-irc-client) 
 - Several devices at once, each sees channels, topics, user lists and what the others write
 - Login with password, client certificate, or both
 - `server-time` for clients that ask for it
+- Delivers what each device missed
+- Archive with search and shared read state (with Modern IRC Client)
 - Blocks an address for 10 minutes after 5 failed logins
 
 ## Set up
@@ -50,6 +52,12 @@ openssl x509 -in client.pem -noout -fingerprint -sha256
 ```
 
 Put the fingerprint into `certificates` of your user. Then `user/network` without a password is enough (server password or SASL EXTERNAL). Remove `passwordHash` to allow certificates only.
+
+## Archive
+
+Messages are stored per network in SQLite under `data/archive/`. Whoever runs the server can read them. CTCP (including encrypted messages) and messages to or from services such as NickServ are not stored. With the same password on several devices, name each one so the bouncer knows what it missed: `user/network@phone:password`. Paired devices are told apart by their certificate.
+
+`/msg *modernirc status`, `keep 90` (days, `0` forever), `exclude #channel`, `include #channel`, `off`, `on`. Excluded messages are kept for 2 days, only to deliver them to your devices.
 
 ## License
 
