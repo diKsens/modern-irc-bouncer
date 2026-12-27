@@ -88,7 +88,11 @@ public sealed partial class Network
             Reply(client, "RELAY ON");
             OfferStored(client);
         }
-        if (verb == "HELLO" && words.Length == 2 && words[1] == "2" && _relay.OffersTunnel) Reply(client, "TUNNEL ON");
+        if (verb == "HELLO" && words.Length == 2 && words[1] == "2" && _relay.OffersTunnel)
+        {
+            Reply(client, "TUNNEL ON");
+            Reply(client, "SYNC ON");
+        }
         if (verb == "HELLO") client.UsesModule = true;
         if (_archive is null) client.Notice(Nick, T("Es gibt kein Archiv."));
 

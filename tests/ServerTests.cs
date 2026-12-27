@@ -504,6 +504,21 @@ public sealed class ServerTests : IAsyncLifetime
         Assert.Equal("antwort", await tunnel.Bytes(7));
     }
 
+    [Fact]
+    public void Sync_keeps_what_is_newer_on_the_bouncer()
+    {
+        var folder = Directory.CreateTempSubdirectory().FullName;
+        var store = new SyncStore(Path.Combine(folder, "anna.json"));
+        var first = store.Exchange(new() { ["a"] = new(0, [1]) });
+        Assert.Equal((1L, null as byte[]), (first["a"].Version, first["a"].Data));
+        // Ein neues Gerät mit eigenem Inhalt bekommt den vorhandenen.
+        Assert.Equal([1], store.Exchange(new() { ["a"] = new(0, [2]) })["a"].Data!);
+        // Eine Änderung auf dem aktuellen Stand gilt und erreicht das andere Gerät.
+        Assert.Equal(2, store.Exchange(new() { ["a"] = new(1, [3]) })["a"].Version);
+        Assert.Equal([3], store.Exchange(new() { ["a"] = new(1, null) })["a"].Data!);
+        Directory.Delete(folder, true);
+    }
+
     [Theory]
     [InlineData("8.8.8.8", true)]
     [InlineData("127.0.0.1", false)]

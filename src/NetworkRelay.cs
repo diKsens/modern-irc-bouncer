@@ -121,6 +121,15 @@ public sealed partial class Network
             else Reply(client, $"RELAY GO T {number} {session.Token}");
             return;
         }
+        // RELAY SYNC <Anfrage> 0
+        if (words[1] == "SYNC")
+        {
+            if (!relay.OffersTunnel) return;
+            var session = new RelaySession(_user) { IsTunnel = true };
+            if (relay.Serve(session, _sync.Open()) is { } problem) Fail(client, "Y", number, problem);
+            else Reply(client, $"RELAY GO Y {number} {session.Token}");
+            return;
+        }
         if (!relay.IsEnabled) return;
         switch (words[1])
         {

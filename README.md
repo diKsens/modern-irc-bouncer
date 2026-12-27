@@ -74,6 +74,10 @@ Set `dcc.address` in `bouncer.json` to the server's public IP and open the ports
 
 With TLS configured, Modern IRC Client loads link previews through the bouncer, so websites see the server's address instead of yours. Encryption stays between your device and the website. Only ports 80 and 443 and public addresses are reachable. Set `"previews": false` in `bouncer.json` to turn it off.
 
+## Settings sync
+
+With TLS configured, Modern IRC Client can sync themes, chat folders, bookmarks, shortcuts and the preview whitelist through the bouncer (off by default, switch it on in the client). A change wins if it was made on top of the current version, otherwise the bouncer's copy wins and the client backs up its own first. Deleting a theme is not synced.
+
 ## License
 
 GPL-3.0. The connection code comes from the client, included as a submodule in `client/`.

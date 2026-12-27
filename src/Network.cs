@@ -33,6 +33,7 @@ public sealed partial class Network : IDisposable
     private readonly string _id;
     private readonly string _user;
     private readonly Relay _relay;
+    private readonly SyncStore _sync;
     private readonly List<ClientConnection> _clients = [];
     private readonly Dictionary<string, Room> _rooms = [];
     private readonly Dictionary<string, string> _wanted = [];
@@ -48,8 +49,9 @@ public sealed partial class Network : IDisposable
     private bool _registered;
     private int _nickAttempts;
 
-    public Network(string user, NetworkConfig config, ChannelStore store, string dataFolder, Relay relay)
+    public Network(string user, NetworkConfig config, ChannelStore store, string dataFolder, Relay relay, SyncStore sync)
     {
+        _sync = sync;
         _user = user;
         _relay = relay;
         Inbox = new FileInbox(Path.Combine(dataFolder, "files", $"{user}_{config.Name}".ToLowerInvariant()));

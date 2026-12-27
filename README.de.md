@@ -74,6 +74,10 @@ Mit `/msg *bouncer accept add <nick>` (oder `nick!nutzer@host`, `account:name`) 
 
 Mit TLS lädt Modern IRC Client Vorschauen über den Bouncer: Webseiten sehen dann die Adresse des Servers statt deiner. Die Verschlüsselung läuft weiter zwischen deinem Gerät und der Webseite. Erreichbar sind nur die Ports 80 und 443 und öffentliche Adressen. Mit `"previews": false` in `bouncer.json` ist das aus.
 
+## Einstellungen abgleichen
+
+Mit TLS gleicht Modern IRC Client Themes, Channel-Ordner, Lesezeichen, Tastenkürzel und die Whitelist über den Bouncer ab (im Client einschalten, ab Werk aus). Eine Änderung gilt, wenn sie auf dem aktuellen Stand aufbaut, sonst gewinnt der Stand des Bouncers und der Client sichert vorher seinen. Das Löschen eines Themes wird nicht abgeglichen.
+
 ## Lizenz
 
 GPL-3.0. Der Verbindungscode stammt aus dem Client und liegt als Submodul in `client/`.

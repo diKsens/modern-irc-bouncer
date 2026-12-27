@@ -28,19 +28,31 @@ public sealed class BouncerServer
     public BouncerServer(BouncerConfig config, string dataFolder)
     {
         _config = config;
+        _dataFolder = dataFolder;
         Devices = new DeviceStore(dataFolder);
         Relay = new Relay(config.Dcc) { OffersTunnel = config.UsesTls && config.Previews };
         var store = new ChannelStore(Path.Combine(dataFolder, "channels.json"));
         foreach (var user in config.Users)
-            _users[user.Name] = (user, user.Networks.ToDictionary(n => n.Name, n => new Network(user.Name, n, store, dataFolder, Relay), StringComparer.OrdinalIgnoreCase));
+            _users[user.Name] = (user, user.Networks.ToDictionary(n => n.Name, n => new Network(user.Name, n, store, dataFolder, Relay, Sync(user.Name)), StringComparer.OrdinalIgnoreCase));
         if (config.UsesTls) LoadCertificate(); // Fehler gleich beim Start zeigen.
         _listener = new TcpListener(config.ListenAddress, config.Listen.Port);
         if (config.Listen.Address == "*") _listener.Server.DualMode = true;
     }
 
+    private readonly string _dataFolder;
+
     public DeviceStore Devices { get; }
 
     public Relay Relay { get; }
+
+    /// <summary>Je Nutzer ein Speicher, den sich seine Netze teilen.</summary>
+    private readonly Dictionary<string, SyncStore> _syncs = [];
+
+    private SyncStore Sync(string user)
+    {
+        if (!_syncs.TryGetValue(user, out var store)) _syncs[user] = store = new SyncStore(Path.Combine(_dataFolder, "sync", user.ToLowerInvariant() + ".json"));
+        return store;
+    }
 
     /// <summary>Ein falscher Schlüssel zählt wie eine falsche Anmeldung.</summary>
     public async Task RelayAsync(IPAddress remote, string token, Stream client)
