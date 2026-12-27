@@ -485,6 +485,10 @@ public sealed partial class Network : IDisposable
         if (IsMe(m.Nick) && m.IsFromUser) _userHost = m.Prefix![(m.Prefix!.IndexOf('!') + 1)..];
         switch (m.Command)
         {
+            case "TOPIC" when Find(m[0]) is { } changed && m.IsFromUser && !IsMe(m.Nick):
+                (changed.Topic, changed.TopicBy, changed.TopicAt) = (m[1], m.Nick ?? "", DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString());
+                stored = Store(changed.Name, m.Nick!, m.Command, m[1], HostOf(m.Prefix), m.Time?.ToUnixTimeMilliseconds());
+                break;
             case "PRIVMSG" or "NOTICE" when m.IsFromUser && !IsMe(m.Nick):
                 // Gespeichert wird unter dem Channel oder, privat, unter dem Gegenüber.
                 var host = m.Prefix![(m.Prefix!.IndexOf('!') + 1)..];

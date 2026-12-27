@@ -137,6 +137,12 @@ public sealed partial class Network
         var isChannel = _features.IsChannel(m.Target);
         // Mit der echten Adresse, an ihr erkennt der Client z. B. die Gegenseite bei DCC.
         var from = IsMe(m.Nick) ? Self : $"{m.Nick}!{(m.Host.Length > 0 ? m.Host : $"{m.Nick}@{ServerName}")}";
+        // Ein Topic, das sich ohne das Gerät geändert hat, kommt als die Zeile, die es damals war.
+        if (m.Kind == "topic")
+        {
+            client.Send($":{from} TOPIC {m.Target} :{m.Text}", time, extra);
+            return;
+        }
         // Private Nachrichten anderer gehen an mich, meine eigenen an das Gegenüber.
         var target = isChannel || IsMe(m.Nick) ? m.Target : Nick;
         client.Send($":{from} {(m.Kind == "notice" ? "NOTICE" : "PRIVMSG")} {target} :{text}", time,

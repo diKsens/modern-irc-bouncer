@@ -103,14 +103,14 @@ public sealed partial class Archive : IDisposable
     public List<Message> Range(string target, (long Time, long Id)? low, (long Time, long Id)? high, int limit, bool newestFirst)
     {
         var order = newestFirst ? "DESC" : "ASC";
-        return Read($"SELECT id, time, target, nick, kind, text, host, msgid FROM messages WHERE keep = 1 AND key = $0 AND (time, id) > ($1, $2) AND (time, id) < ($3, $4) ORDER BY time {order}, id {order} LIMIT $5",
+        return Read($"SELECT id, time, target, nick, kind, text, host, msgid FROM messages WHERE keep = 1 AND kind <> 'topic' AND key = $0 AND (time, id) > ($1, $2) AND (time, id) < ($3, $4) ORDER BY time {order}, id {order} LIMIT $5",
             target.ToLowerInvariant(), low?.Time ?? long.MinValue, low?.Id ?? 0, high?.Time ?? long.MaxValue, high?.Id ?? long.MaxValue, limit);
     }
 
     /// <summary>Gespräche, deren letzte Nachricht in diesem Zeitraum liegt.</summary>
     public List<(string Target, long Time)> Targets(long from, long to, int limit)
     {
-        using var command = Command("SELECT target, max(time) AS last FROM messages WHERE keep = 1 GROUP BY key HAVING last > $0 AND last < $1 ORDER BY last DESC LIMIT $2", from, to, limit);
+        using var command = Command("SELECT target, max(time) AS last FROM messages WHERE keep = 1 AND kind <> 'topic' GROUP BY key HAVING last > $0 AND last < $1 ORDER BY last DESC LIMIT $2", from, to, limit);
         using var reader = command.ExecuteReader();
         var targets = new List<(string, long)>();
         while (reader.Read()) targets.Add((reader.GetString(0), reader.GetInt64(1)));
@@ -150,7 +150,7 @@ public sealed partial class Archive : IDisposable
     /// <summary>Die neuesten Nachrichten, die alle Wörter enthalten.</summary>
     public List<Message> Search(IReadOnlyList<string> words, string target, int limit)
     {
-        var where = new List<string> { "keep = 1" };
+        var where = new List<string> { "keep = 1", "kind <> 'topic'" };
         var values = new List<object>();
         // Die Dreiergruppen finden auch Wortteile, kürzere Wörter brauchen den langen Weg.
         var indexed = words.Where(w => w.Length >= 3).ToList();
@@ -182,15 +182,15 @@ public sealed partial class Archive : IDisposable
         var (key, time) = (reader.GetString(0), reader.GetInt64(1));
         var before = Before(key, time, id, span);
         before.Reverse();
-        return [.. before, .. Read($"SELECT {Columns} FROM messages WHERE keep = 1 AND key = $0 AND (time, id) >= ($1, $2) ORDER BY time, id LIMIT $3", key, time, id, span + 1)];
+        return [.. before, .. Read($"SELECT {Columns} FROM messages WHERE keep = 1 AND kind <> 'topic' AND key = $0 AND (time, id) >= ($1, $2) ORDER BY time, id LIMIT $3", key, time, id, span + 1)];
     }
 
     /// <summary>Die neuesten Nachrichten eines Gesprächs, die vor der genannten liegen.</summary>
     public List<Message> Before(string target, long time, long id, int limit) =>
-        Read($"SELECT {Columns} FROM messages WHERE keep = 1 AND key = $0 AND (time, id) < ($1, $2) ORDER BY time DESC, id DESC LIMIT $3", target.ToLowerInvariant(), time, id, limit);
+        Read($"SELECT {Columns} FROM messages WHERE keep = 1 AND kind <> 'topic' AND key = $0 AND (time, id) < ($1, $2) ORDER BY time DESC, id DESC LIMIT $3", target.ToLowerInvariant(), time, id, limit);
 
     public (long Count, long? Oldest) Status() =>
-        (Scalar("SELECT count(*) FROM messages WHERE keep = 1") is long count ? count : 0, Scalar("SELECT min(time) FROM messages WHERE keep = 1") as long?);
+        (Scalar("SELECT count(*) FROM messages WHERE keep = 1 AND kind <> 'topic'") is long count ? count : 0, Scalar("SELECT min(time) FROM messages WHERE keep = 1") as long?);
 
     // ---- SQLite ----
 

@@ -30,14 +30,14 @@ public sealed partial class Network
     /// <returns>Die Kennung der Nachricht, leer, wenn sie nicht gespeichert wurde.</returns>
     private string Store(string target, string nick, string command, string text, string host = "", long? time = null, string msgid = "")
     {
-        var kind = command == "NOTICE" ? "notice" : "msg";
+        var kind = command switch { "NOTICE" => "notice", "TOPIC" => "topic", _ => "msg" };
         if (text.StartsWith('\u0001'))
         {
             // Von allem CTCP ist nur /me eine Nachricht. Verschlüsseltes und Anfragen wären später wertlos.
             if (!text.StartsWith("\u0001ACTION ", StringComparison.Ordinal)) return "";
             (kind, text) = ("action", text["\u0001ACTION ".Length..].TrimEnd('\u0001'));
         }
-        if (text.Length == 0 || (!_features.IsChannel(target) && IsSecretPartner(target))) return "";
+        if ((text.Length == 0 && kind != "topic") || (!_features.IsChannel(target) && IsSecretPartner(target))) return "";
         var id = "";
         Try(archive =>
         {

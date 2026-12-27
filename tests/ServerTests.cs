@@ -188,7 +188,7 @@ public sealed class ServerTests : IAsyncLifetime
         await laptop.Send("QUIT");
         await Assert.ThrowsAnyAsync<IOException>(() => laptop.Until("nie"));
 
-        await bert.Send($"PRIVMSG {channel} :verpasste \u0002Nachricht\u0002", $"PRIVMSG {nick} :privat für dich", "PRIVMSG NickServ :IDENTIFY geheim");
+        await bert.Send($"PRIVMSG {channel} :verpasste \u0002Nachricht\u0002", $"PRIVMSG {nick} :privat für dich", "PRIVMSG NickServ :IDENTIFY geheim", $"TOPIC {channel} :neues Thema");
         await Task.Delay(1000);
 
         var back = await Connect();
@@ -197,6 +197,8 @@ public sealed class ServerTests : IAsyncLifetime
         Assert.StartsWith("@time=", missed);
         Assert.Contains($" PRIVMSG {channel} :verpasste \u0002Nachricht", missed);
         await back.Until($" PRIVMSG {nick} :privat für dich");
+        var topic = await back.Until($" TOPIC {channel} :neues Thema");
+        Assert.Contains($" :{other}!", topic);
 
         await back.Send("PRIVMSG *modernirc :HELLO 1");
         await back.Until(":HELLO 3");
