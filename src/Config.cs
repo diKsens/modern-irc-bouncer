@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using IrcClient.Core;
 
 namespace IrcClient.Bouncer;
 
@@ -41,6 +42,17 @@ public sealed class NetworkConfig
     public List<string> Channels { get; set; } = [];
     /// <summary>Rohe IRC-Zeilen nach dem Anmelden, z. B. für NickServ ohne SASL.</summary>
     public List<string> Perform { get; set; } = [];
+    /// <summary>
+    /// Anmeldung bei Diensten wie NickServ oder Q und weitere Regeln nach dem Verbinden, im selben Format wie im Client.
+    /// $passwort ist <see cref="AccountPassword"/>, $konto ist <see cref="Account"/> oder der Nick.
+    /// </summary>
+    public List<ConnectRule> Rules { get; set; } = [];
+    /// <summary>Channels, in denen der Bouncer sich Operator geben lässt.</summary>
+    public List<string> AutoOp { get; set; } = [];
+    /// <summary>Wen er dafür fragt, z. B. ChanServ oder Q@CServe.quakenet.org.</summary>
+    public string OpService { get; set; } = "ChanServ";
+    /// <summary>Was er dort sendet, mit $chan und $me.</summary>
+    public string OpText { get; set; } = "OP $chan";
     /// <summary>Abwesenheitstext, solange kein Gerät da ist. Ohne Angabe ein Standardtext, leer schaltet das ab.</summary>
     public string? Away { get; set; }
     /// <summary>Den eigenen Nick zurückholen, sobald er frei ist.</summary>
@@ -125,6 +137,16 @@ public sealed class BouncerConfig
                     throw Wrong(T("{0}/{1}: host, port und nick müssen gesetzt sein.", user.Name, network.Name));
                 if (network.Nick.AsSpan().IndexOfAny(" :\r\n\0") >= 0 || network.Channels.Any(c => c.AsSpan().IndexOfAny(" ,\r\n\0\a") >= 0))
                     throw Wrong(T("{0}/{1}: Nick oder Channel enthält unerlaubte Zeichen.", user.Name, network.Name));
+                foreach (var rule in network.Rules)
+                {
+                    if (rule.Check() is { } error) throw Wrong($"{user.Name}/{network.Name}, {rule.Name}: {error}");
+                    // Andere Befehle kennt nur ein Client, dafür gibt es Skripte.
+                    if (rule.Target.Length == 0 && Network.RawLine(rule.Text) is null)
+                        throw Wrong(T("{0}/{1}: Eine Regel braucht einen Empfänger oder beginnt mit /raw.", user.Name, network.Name));
+                }
+                if (network.AutoOp.Count > 0 && (network.OpService.Length == 0 || network.OpService.AsSpan().IndexOfAny(" ,#\r\n\0") >= 0
+                        || network.OpText.AsSpan().IndexOfAny("\r\n\0") >= 0 || network.AutoOp.Any(a => a.AsSpan().IndexOfAny(" ,\r\n\0\a") >= 0)))
+                    throw Wrong(T("{0}/{1}: autoOp, opService oder opText enthält unerlaubte Zeichen.", user.Name, network.Name));
             }
         }
     }

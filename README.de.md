@@ -62,6 +62,30 @@ Nachrichten liegen je Netz in SQLite unter `data/archive/`. Wer den Server verwa
 
 `/msg *modernirc status`, `keep 90` (Tage, `0` alles), `exclude #channel`, `include #channel`, `off`, `on`. Ausgenommene Nachrichten bleiben 2 Tage, nur um sie deinen Geräten nachzuliefern.
 
+## Dienste und Operator
+
+Der Bouncer meldet sich selbst an: per SASL (`account`, `accountPassword`) oder, wo das Netz kein SASL kann, mit denselben Regeln wie im Client unter `rules`. Mit `autoOp` lässt er sich in den genannten Channels Operator geben, auch ohne verbundenes Gerät und erneut, wenn ihm jemand den Rang nimmt (höchstens dreimal in zehn Minuten).
+
+| Dienst | `opService` | `opText` |
+| --- | --- | --- |
+| ChanServ (Voreinstellung) | `ChanServ` | `OP $chan` |
+| Q (QuakeNet) | `Q@CServe.quakenet.org` | `OP $chan` |
+| X (Undernet) | `X@channels.undernet.org` | `OP $chan $me` |
+
+Du brauchst dafür beim Dienst die Berechtigung für den Channel. `accountPassword` steht im Klartext in `bouncer.json`, die Datei sollte nur der Bouncer lesen können. Leere in Modern IRC Client beim Bouncer-Eintrag „Nach dem Verbinden“, sonst meldet sich auch jedes Gerät an.
+
+## Skripte
+
+Skripte in `data/scripts/<nutzer>/<netz>/` (Namen klein geschrieben) laufen im Bouncer, auch wenn alle Geräte aus sind. Es sind dieselben Sprachen und dasselbe `irc`-Objekt wie in [Modern IRC Client](https://github.com/diKsens/modern-irc-client/blob/main/docs/SKRIPTE.md): `.py`, `.js` und `.mrc`.
+
+| Eingabe im Client | Wirkung |
+| --- | --- |
+| `/msg *bouncer scripts` | Geladene Skripte und Fehler |
+| `/msg *bouncer scripts reload` | Nach Änderungen neu laden |
+| `/msg *bouncer run #channel befehl text` | Einen Befehl aufrufen, den ein Skript angelegt hat |
+
+Die Skripte reagieren nicht auf das, was deine eigenen Geräte schreiben, und beantworten kein CTCP. Lege jedes Skript nur an eine Stelle, in den Bouncer oder in den Client, sonst antworten beide. **Skripte laufen mit den Rechten des Bouncers**, Python kann dort Dateien lesen und Programme starten. Lege nur Skripte ab, denen du vertraust.
+
 ## DCC-Relais
 
 Trag in `bouncer.json` bei `dcc.address` die öffentliche IP des Servers ein und gib die Ports frei. Modern IRC Client sendet und empfängt dann von selbst über den Bouncer: Dein Gerät verbindet sich mit einem Einmal-Schlüssel per TLS zum Bouncer, die Gegenseite mit gewöhnlichem DCC (unverschlüsselt) und sieht nur die Adresse des Bouncers. Gespeichert wird nichts. Der Bouncer verbindet sich nie zu privaten Adressen, je Nutzer laufen höchstens 4 Übertragungen.

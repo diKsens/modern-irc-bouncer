@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Channels;
 using IrcClient.Core;
@@ -7,8 +8,10 @@ using IrcClient.Core;
 namespace IrcClient.Bouncer;
 
 /// <summary>Ein Gerät, das sich am Bouncer anmeldet. Gesendet wird über eine Warteschlange, damit niemand die anderen aufhält.</summary>
-public sealed class ClientConnection(Stream stream, IPAddress remote, string fingerprint, BouncerServer server)
+public sealed class ClientConnection(Stream stream, IPAddress remote, string fingerprint, BouncerServer server, (Network Network, string Secret)? script = null)
 {
+    /// <summary>Die Skripte des Bouncers hängen wie ein Gerät am Netz, zählen aber nicht als eines.</summary>
+    public bool IsScript => script is not null;
     private const int MaxLine = 8192;
     private static readonly UTF8Encoding StrictUtf8 = new(false, throwOnInvalidBytes: true);
     private const int Backlog = 20_000;
@@ -74,34 +77,46 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
                 else if (m.Command == "PONG") continue;
                 else if (network is null)
                 {
-                    if (m.Command == "RELAY")
+                    if (script is { } own)
+                    {
+                        if (!OnRegistration(m)) continue;
+                        if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(_pass), Encoding.UTF8.GetBytes(own.Secret))) break;
+                        network = own.Network;
+                        idle.CancelAfter(IdleLimit);
+                        network.Attach(this);
+                        _ = KeepAliveAsync(linked.Token);
+                    }
+                    else if (m.Command == "RELAY")
                     {
                         // Ab hier gehört die Leitung der Weiterleitung. Gelesen wird von hier nicht mehr.
                         await server.RelayAsync(remote, m[0], stream);
                         break;
                     }
-                    if (m.Command == "PAIR")
+                    else if (m.Command == "PAIR")
                     {
                         OnPair(m);
                         break;
                     }
-                    if (!OnRegistration(m)) continue;
-                    var login = _saslLogin ?? PasswordLogin();
-                    if (await server.LoginAsync(remote, fingerprint, login, idle.Token) is not { } found)
+                    else
                     {
-                        Send($":{Network.ServerName} 464 {_nick} :{T("Anmeldung abgelehnt. Erwartet wird nutzer/netz:passwort oder ein hinterlegtes Zertifikat.")}");
-                        break;
+                        if (!OnRegistration(m)) continue;
+                        var login = _saslLogin ?? PasswordLogin();
+                        if (await server.LoginAsync(remote, fingerprint, login, idle.Token) is not { } found)
+                        {
+                            Send($":{Network.ServerName} 464 {_nick} :{T("Anmeldung abgelehnt. Erwartet wird nutzer/netz:passwort oder ein hinterlegtes Zertifikat.")}");
+                            break;
+                        }
+                        (_account, network) = found;
+                        // Das Zertifikat kennt das Gerät am besten, sonst der Name aus "nutzer/netz@gerät".
+                        var at = login.Login.IndexOf('@');
+                        DeviceId = fingerprint.Length > 0 ? fingerprint : at >= 0 ? "@" + login.Login[(at + 1)..].ToLowerInvariant() : "";
+                        idle.CancelAfter(IdleLimit);
+                        network.Attach(this);
+                        _ = KeepAliveAsync(linked.Token);
                     }
-                    (_account, network) = found;
-                    // Das Zertifikat kennt das Gerät am besten, sonst der Name aus "nutzer/netz@gerät".
-                    var at = login.Login.IndexOf('@');
-                    DeviceId = fingerprint.Length > 0 ? fingerprint : at >= 0 ? "@" + login.Login[(at + 1)..].ToLowerInvariant() : "";
-                    idle.CancelAfter(IdleLimit);
-                    network.Attach(this);
-                    _ = KeepAliveAsync(linked.Token);
                 }
                 // Anmeldebefehle danach gehören nicht ins Netz.
-                else if (m.Command == "PRIVMSG" && m[0].Equals(Commands.Target, StringComparison.OrdinalIgnoreCase))
+                else if (m.Command == "PRIVMSG" && m[0].Equals(Commands.Target, StringComparison.OrdinalIgnoreCase) && !IsScript)
                 {
                     foreach (var answer in Commands.Run(server, _account, network, fingerprint, m[1]))
                         Send($":{Commands.Target}!bouncer@{Network.ServerName} NOTICE {network.Nick} :{answer}");
@@ -154,7 +169,7 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
             case "LS":
                 _negotiating = true;
                 // Ab Version 302 darf hinter einer Fähigkeit ein Wert stehen.
-                var offered = string.Join(' ', Caps.Offered.Select(c => c == "sasl" && int.TryParse(m[1], out var version) && version >= 302 ? "sasl=PLAIN,EXTERNAL" : c));
+                var offered = string.Join(' ', (IsScript ? Caps.Scripts : Caps.Offered).Select(c => c == "sasl" && int.TryParse(m[1], out var version) && version >= 302 ? "sasl=PLAIN,EXTERNAL" : c));
                 Send($":{Network.ServerName} CAP {nick} LS :{offered}");
                 break;
             case "LIST":
@@ -163,7 +178,7 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
             case "REQ":
                 _negotiating = true;
                 var wanted = m[1].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                var known = wanted.All(c => Caps.Offered.Contains(c.TrimStart('-')));
+                var known = wanted.All(c => (IsScript ? Caps.Scripts : Caps.Offered).Contains(c.TrimStart('-')));
                 var answer = $":{Network.ServerName} CAP {nick} {(known ? "ACK" : "NAK")} :{m[1]}";
                 Send(answer);
                 if (!known) break;

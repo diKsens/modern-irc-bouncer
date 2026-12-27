@@ -28,13 +28,24 @@ public static class Commands
             case "accept" when words.Length == 3 && words[1] is "add" or "remove":
                 if (!network.Inbox.Allow(words[2], words[1] == "add")) return [T("Die Liste ist voll oder der Eintrag zu lang.")];
                 return [words[1] == "add" ? T("{0} darf jetzt Dateien schicken.", words[2]) : T("{0} ist entfernt.", words[2])];
+            case "scripts" when words.Length == 2 && words[1] == "reload":
+                network.Scripts?.Reload();
+                return [T("Die Skripte werden neu geladen.")];
+            case "run" when words.Length >= 2:
+                var channel = words[1].Length > 0 && "#&+!".Contains(words[1][0]) ? words[1] : "";
+                var at = channel.Length > 0 ? 2 : 1;
+                if (words.Length <= at) goto default;
+                return network.Scripts?.Run(channel, words[at].TrimStart('/'), string.Join(' ', words[(at + 1)..])) == true ? [] : [T("Gerade laufen keine Skripte.")];
+            case "scripts":
+                var scripts = network.Scripts?.Status ?? [];
+                return scripts.Count > 0 ? scripts : [T("Keine Skripte geladen. Lege sie auf dem Bouncer in {0} ab.", network.Scripts?.Folder ?? "")];
             case "files":
                 var files = network.Inbox.Files();
                 if (files.Count == 0) return [T("Der Eingang ist leer.")];
                 return files.Select(f => T("{0} von {1}, {2} Bytes, {3}", f.Name, f.Sender.Split('!')[0], f.Size, f.Received.ToLocalTime().ToString("yyyy-MM-dd HH:mm")));
             default:
                 return ["pair: " + T("neues Gerät koppeln"), "devices: " + T("gekoppelte Geräte"), "revoke <name>: " + T("Gerät sperren"),
-                    "accept [add|remove <nick|nick!user@host|account:name>]: " + T("Dateien ohne Gerät annehmen"), "files: " + T("angenommene Dateien")];
+                    "accept [add|remove <nick|nick!user@host|account:name>]: " + T("Dateien ohne Gerät annehmen"), "files: " + T("angenommene Dateien"), "scripts [reload]: " + T("Skripte des Bouncers"), "run [#channel] <befehl> [text]: " + T("Befehl eines Skripts aufrufen")];
         }
     }
 }

@@ -62,6 +62,30 @@ Messages are stored per network in SQLite under `data/archive/`. Whoever runs th
 
 `/msg *modernirc status`, `keep 90` (days, `0` forever), `exclude #channel`, `include #channel`, `off`, `on`. Excluded messages are kept for 2 days, only to deliver them to your devices.
 
+## Services and operator status
+
+The bouncer logs in by itself: with SASL (`account`, `accountPassword`) or, where a network has no SASL, with the same rules as in the client, listed under `rules`. With `autoOp` it asks for operator status in the listed channels, even without a connected device, and again if someone removes it (at most three times in ten minutes).
+
+| Service | `opService` | `opText` |
+| --- | --- | --- |
+| ChanServ (default) | `ChanServ` | `OP $chan` |
+| Q (QuakeNet) | `Q@CServe.quakenet.org` | `OP $chan` |
+| X (Undernet) | `X@channels.undernet.org` | `OP $chan $me` |
+
+The service has to grant you that right for the channel. `accountPassword` is stored in plain text in `bouncer.json`, so only the bouncer should be able to read the file. In Modern IRC Client, leave “After connecting” empty for the bouncer entry, otherwise every device logs in as well.
+
+## Scripts
+
+Scripts in `data/scripts/<user>/<network>/` (lower-case names) run inside the bouncer, even when all your devices are off. They use the same languages and the same `irc` object as [Modern IRC Client](https://github.com/diKsens/modern-irc-client/blob/main/docs/en/SCRIPTING.md): `.py`, `.js` and `.mrc`.
+
+| Type in your client | Effect |
+| --- | --- |
+| `/msg *bouncer scripts` | Loaded scripts and errors |
+| `/msg *bouncer scripts reload` | Reload after changes |
+| `/msg *bouncer run #channel command text` | Run a command a script has added |
+
+Scripts do not react to what your own devices write and do not answer CTCP. Put each script in one place only, the bouncer or the client, or both will answer. **Scripts run with the bouncer's rights**: Python can read files and start programs there. Only add scripts you trust.
+
 ## DCC relay
 
 Set `dcc.address` in `bouncer.json` to the server's public IP and open the ports. Modern IRC Client then sends and receives through the bouncer on its own: your device connects to the bouncer with a one-time key over TLS, the other side connects with ordinary DCC (unencrypted) and only sees the bouncer's address. Nothing is stored. The bouncer never connects to private addresses, and runs at most 4 transfers per user.

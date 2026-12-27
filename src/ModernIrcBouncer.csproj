@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\client\IrcClient.Core\IrcClient.Core.csproj" />
+    <ProjectReference Include="..\client\IrcClient.Scripting\IrcClient.Scripting.csproj" />
     <EmbeddedResource Include="en.json" LogicalName="en.json" />
     <InternalsVisibleTo Include="ModernIrcBouncer.Tests" />
   </ItemGroup>

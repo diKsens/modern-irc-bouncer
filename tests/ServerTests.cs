@@ -50,6 +50,94 @@ public sealed class ServerTests : IAsyncLifetime
         _running = _server.RunAsync(_stop.Token);
     }
 
+    [Fact]
+    public async Task Logs_in_to_services_and_asks_for_operator_without_devices()
+    {
+        if (Upstream is null) return;
+        IrcClient.Bouncer.Network.OpDelay = TimeSpan.FromMilliseconds(300);
+        IrcClient.Bouncer.Network.RuleSecond = TimeSpan.FromMilliseconds(100);
+        var (bot, channel) = ("o" + Random.Shared.Next(10000, 99999), "#o" + Random.Shared.Next(10000, 99999));
+        var (nickserv, chanserv) = ("N" + bot, "C" + bot);
+        var login = await Plain(Upstream);
+        await login.Send($"NICK {nickserv}", $"USER s 0 * :s");
+        await login.Until(" 376 ");
+        var op = await Plain(Upstream);
+        await op.Send($"NICK {chanserv}", "USER s 0 * :s", $"JOIN {channel}");
+        await op.Until(" 366 ");
+
+        var network = new
+        {
+            name = "test", host = Upstream.Split(':')[0], port = int.Parse(Upstream.Split(':')[1]), tls = false, nick = bot, channels = new[] { channel },
+            account = "konto", accountPassword = "geheim$me",
+            rules = new[] { new { name = "NickServ", target = nickserv, text = "IDENTIFY $konto $passwort", waitSeconds = 1 } },
+            autoOp = new[] { channel }, opService = chanserv,
+        };
+        Start(new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { network } } }, tls: false);
+
+        await login.Until($"PRIVMSG {nickserv} :IDENTIFY konto geheim$me");
+        await op.Until($"PRIVMSG {chanserv} :OP {channel}");
+        await op.Send($"MODE {channel} +o {bot}");
+        await op.Until($"+o {bot}");
+        // Nimmt ihm jemand den Rang, holt er ihn zurück.
+        await op.Send($"MODE {channel} -o {bot}");
+        await op.Until($"PRIVMSG {chanserv} :OP {channel}");
+
+        // Das Passwort taucht bei keinem Gerät auf.
+        var device = await Login("anna/test:geheim123");
+        await device.Send("PING :fertig");
+        var seen = new StringBuilder();
+        string line;
+        do seen.AppendLine(line = await device.Until("")); while (!line.Contains("fertig"));
+        Assert.DoesNotContain("IDENTIFY", seen.ToString());
+    }
+
+    [Fact]
+    public async Task Runs_scripts_that_answer_once_without_a_device()
+    {
+        if (Upstream is null) return;
+        var (bot, channel) = ("s" + Random.Shared.Next(10000, 99999), "#s" + Random.Shared.Next(10000, 99999));
+        var scripts = Directory.CreateDirectory(Path.Combine(_folder, "scripts", "anna", "test")).FullName;
+        File.WriteAllText(Path.Combine(scripts, "a.js"), "irc.on('text', e => { if (e.text === '!js') e.reply('pong js ' + irc.me); });");
+        File.WriteAllText(Path.Combine(scripts, "b.py"), "def text(e):\n    if e.text == '!py':\n        e.reply('pong py')\nirc.on('text', text)\n");
+        File.WriteAllText(Path.Combine(scripts, "c.mrc"), "alias gruss { msg $chan gruss an $1 }\non *:TEXT:!mrc:#:{ msg $chan pong mrc $nick }\n");
+        var peer = await Plain(Upstream);
+        var other = "p" + bot;
+        await peer.Send($"NICK {other}", "USER p 0 * :p", $"JOIN {channel}");
+        await peer.Until(" 366 ");
+        Start(new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { Network(bot, channel) } } }, tls: false);
+        await peer.Until($"JOIN ");
+        await Task.Delay(4000, _stop.Token); // Die Skripte melden sich nach dem Netz an.
+
+        await peer.Send($"PRIVMSG {channel} :!js");
+        await peer.Until($"pong js {bot}");
+        await peer.Send($"PRIVMSG {channel} :!py");
+        await peer.Until("pong py");
+        await peer.Send($"PRIVMSG {channel} :!mrc");
+        await peer.Until($"pong mrc {other}");
+
+        var device = await Login("anna/test:geheim123");
+        await device.Send("PRIVMSG *bouncer :scripts");
+        await device.Until("c.mrc");
+        // Was das Gerät selbst schreibt, löst die Skripte nicht aus, und CTCP beantworten sie nicht.
+        await device.Send($"PRIVMSG {channel} :!js", $"PRIVMSG {channel} :ende");
+        await peer.Send($"PRIVMSG {bot} :\u0001VERSION\u0001");
+        var seen = new StringBuilder();
+        await peer.Until(":ende");
+        await device.Send($"PRIVMSG *bouncer :run {channel} gruss alle");
+        await peer.Until("gruss an alle");
+        File.WriteAllText(Path.Combine(scripts, "d.js"), "irc.on('text', e => { if (e.text === '!neu') e.reply('pong neu'); });");
+        await device.Send("PRIVMSG *bouncer :scripts reload");
+        await Task.Delay(4000, _stop.Token);
+        await peer.Send($"PRIVMSG {channel} :!neu");
+        await peer.Until("pong neu");
+        await Task.Delay(1500, _stop.Token);
+        await peer.Send("PING :fertig");
+        string line;
+        do seen.AppendLine(line = await peer.Until("")); while (!line.Contains("fertig"));
+        Assert.DoesNotContain("pong", seen.ToString());
+        Assert.DoesNotContain("VERSION", seen.ToString());
+    }
+
     private static object Network(string nick, params string[] channels)
     {
         var (host, port) = (Upstream!.Split(':')[0], int.Parse(Upstream.Split(':')[1]));

@@ -35,6 +35,7 @@ public sealed partial class Network
         _joins.Clear();
         _locked.Clear();
         _split.Clear();
+        ResetServices();
     }
 
     private void Post(string line) => _queue?.Writer.TryWrite(line);
@@ -43,7 +44,7 @@ public sealed partial class Network
     private void UpdateAway()
     {
         var text = _config.Away ?? T("Gerade nicht da");
-        var away = _clients.Count == 0;
+        var away = !HasDevices;
         if (!_registered || _manualAway || text.Length == 0 || away == _autoAway) return;
         _autoAway = away;
         _awayReplies++;
@@ -94,7 +95,7 @@ public sealed partial class Network
         if (!joining && m.Command is not ("PRIVMSG" or "NOTICE")) return;
         var split = joining && _split.Remove(_features.Fold(m.Nick!));
         // Ist ein Gerät da, schützt dessen Client selbst.
-        if (_clients.Count > 0 || Find(joining ? m[0] : m[0].TrimStart([.. _features.PrefixSymbols])) is not { } room) return;
+        if (HasDevices || Find(joining ? m[0] : m[0].TrimStart([.. _features.PrefixSymbols])) is not { } room) return;
         if (_config.Guards.FirstOrDefault(g => _features.Same(g.Channel, room.Name)) is not { } guard || !IsOperator(room)) return;
         var channel = _features.Fold(room.Name);
 

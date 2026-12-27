@@ -22,8 +22,13 @@
           "port": 6697,
           "nick": "anna",
           // "account": "anna", "accountPassword": "…",   SASL
-          // "perform": ["PRIVMSG NickServ :IDENTIFY …"],
-          "channels": ["#libera"]
+          "channels": ["#libera"],
+          // Anmeldung bei Diensten ohne SASL, $passwort ist accountPassword / log in to services without SASL:
+          // "rules": [{ "name": "NickServ", "target": "NickServ", "text": "IDENTIFY [$konto] $passwort", "waitSeconds": 2 }],
+          // "rules": [{ "name": "Q", "target": "Q@CServe.quakenet.org", "text": "AUTH $konto $passwort", "waitSeconds": 2 }],
+          // Operator holen, auch ohne Gerät / request operator status, even without a device:
+          // "autoOp": ["#meinchannel"],
+          // "opService": "ChanServ", "opText": "OP $chan",
           // "away": "Gerade nicht da",   "" = nie abwesend melden / never set away
           // "keepNick": true,
           // Schutz, solange kein Gerät da ist / protection while no device is connected:

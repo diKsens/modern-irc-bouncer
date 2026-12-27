@@ -33,7 +33,15 @@ public sealed class BouncerServer
         Relay = new Relay(config.Dcc) { OffersTunnel = config.UsesTls && config.Previews };
         var store = new ChannelStore(Path.Combine(dataFolder, "channels.json"));
         foreach (var user in config.Users)
-            _users[user.Name] = (user, user.Networks.ToDictionary(n => n.Name, n => new Network(user.Name, n, store, dataFolder, Relay, Sync(user.Name)), StringComparer.OrdinalIgnoreCase));
+        {
+            var networks = user.Networks.ToDictionary(n => n.Name, n => new Network(user.Name, n, store, dataFolder, Relay, Sync(user.Name)), StringComparer.OrdinalIgnoreCase);
+            _users[user.Name] = (user, networks);
+            foreach (var network in networks.Values)
+            {
+                var folder = Path.Combine(dataFolder, "scripts", user.Name.ToLowerInvariant(), network.Name.ToLowerInvariant());
+                network.Scripts = new ScriptRunner(this, network, folder, $"{user.Name}/{network.Name}".ToLowerInvariant());
+            }
+        }
         if (config.UsesTls) LoadCertificate(); // Fehler gleich beim Start zeigen.
         _listener = new TcpListener(config.ListenAddress, config.Listen.Port);
         if (config.Listen.Address == "*") _listener.Server.DualMode = true;
@@ -79,7 +87,7 @@ public sealed class BouncerServer
 
     public async Task RunAsync(CancellationToken ct)
     {
-        var networks = _users.Values.SelectMany(u => u.Networks.Values).Select(n => n.RunAsync(ct)).ToList();
+        var networks = _users.Values.SelectMany(u => u.Networks.Values).SelectMany(n => new[] { n.RunAsync(ct), n.Scripts!.RunAsync(ct) }).ToList();
         try
         {
             while (true)

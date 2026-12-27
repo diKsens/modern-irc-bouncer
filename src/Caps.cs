@@ -20,6 +20,9 @@ internal static class Caps
         .. Upstream, "sasl", "batch", "echo-message", "draft/chathistory", "draft/read-marker",
     ];
 
+    /// <summary>Mehr brauchen die Skripte nicht, und Verlauf zum Nachladen sollen sie nicht bekommen.</summary>
+    public static readonly string[] Scripts = ["server-time", "multi-prefix"];
+
     /// <summary>Behält von den Tags einer Zeile die, die das Gerät angefordert hat. Werte bleiben, wie sie sind.</summary>
     public static List<string> Tags(string section, ClientConnection client)
     {

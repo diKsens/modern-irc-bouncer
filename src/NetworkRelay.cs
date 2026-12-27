@@ -45,7 +45,7 @@ public sealed partial class Network
 
         if (DccRequest.Parse(argument) is not { } request) return false;
         // Niemand da: Von erlaubten Absendern nimmt der Bouncer die Datei selbst an.
-        if (_clients.Count == 0)
+        if (!HasDevices)
         {
             if (request.IsChat || !Inbox.Accepts(from, account)) return false;
             _ = KeepFileAsync(relay, from, request);

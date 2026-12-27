@@ -69,6 +69,8 @@ public sealed partial class Network : IDisposable
 
     public string Nick { get; private set; }
     public string Name => _config.Name;
+    /// <summary>Die Skripte dieses Netzes, sie laufen erst mit dem Server.</summary>
+    public ScriptRunner? Scripts { get; set; }
     /// <summary>Angenommene Dateien und wer welche schicken darf.</summary>
     public FileInbox Inbox { get; }
     private string _userHost = "";
@@ -92,7 +94,8 @@ public sealed partial class Network : IDisposable
             foreach (var room in _rooms.Values) Describe(client, room);
             // Ohne Netz sind die Channels noch nicht betreten, dann beim nächsten Mal.
             // Wer chathistory kann, holt sich das Verpasste selbst.
-            if (_registered && !client.Has("draft/chathistory")) Replay(client);
+            // Skripte sollen nie auf Altes reagieren.
+            if (_registered && !client.IsScript && !client.Has("draft/chathistory")) Replay(client);
             _clients.Add(client);
             UpdateAway();
         }
@@ -222,9 +225,30 @@ public sealed partial class Network : IDisposable
     {
         foreach (var client in _clients)
         {
-            if (client == except || (skipRelayClients && client.UsesRelay)) continue;
+            if (client == except || (skipRelayClients && client.UsesRelay) || (client.IsScript && !ForScripts(m))) continue;
             if (Caps.Adapt(m, line, client, _features, Nick) is { } adapted) client.Send(adapted, m.Time, Caps.Tags(tags, client));
         }
+    }
+
+    private bool HasDevices => _clients.Any(c => !c.IsScript);
+
+    /// <summary>
+    /// Skripte bekommen weder Eigenes anderer Geräte noch CTCP: Auf beides würde sonst zusätzlich zu den Geräten geantwortet.
+    /// </summary>
+    private bool ForScripts(IrcMessage m) => m.Command is not ("PRIVMSG" or "NOTICE")
+        || !IsMe(m.Nick) && (!m[1].StartsWith('\u0001') || m[1].StartsWith("\u0001ACTION ", StringComparison.Ordinal));
+
+    /// <summary>Ausgaben und Fehler der Skripte an die Geräte.</summary>
+    public void NoticeFromScripts(string text)
+    {
+        lock (_gate)
+            foreach (var client in _clients.Where(c => !c.IsScript)) client.Notice(Nick, text);
+    }
+
+    /// <summary>Ob das Netz den Bouncer angenommen hat.</summary>
+    public bool IsOnline
+    {
+        get { lock (_gate) return _registered; }
     }
 
     private void Broadcast(string line)
@@ -313,6 +337,7 @@ public sealed partial class Network : IDisposable
         var sender = SendQueuedAsync(connection, queue.Reader, alive.Token);
         var pinger = PingAsync(connection, alive.Token);
         var reclaimer = ReclaimNickAsync(alive.Token);
+        var startup = Task.CompletedTask;
         try
         {
             await foreach (var line in connection.ReadLinesAsync(alive.Token))
@@ -329,14 +354,19 @@ public sealed partial class Network : IDisposable
                     case "AUTHENTICATE" when m[0] == "+": await AuthenticateAsync(Direct); continue;
                     case "900":
                         _account = m[2];
+                        lock (_gate) OnLoggedIn();
                         continue;
                     case "901" or "908": continue;
                     case "902" or "904" or "905" or "906":
                         Log.Write($"{_id}: {T("SASL-Anmeldung abgelehnt: {0}", m.Last)}");
                         Notice(T("SASL-Anmeldung abgelehnt: {0}", m.Last));
+                        _saslDone = true;
                         await Direct("CAP END");
                         continue;
-                    case "903" or "907": await Direct("CAP END"); continue;
+                    case "903" or "907":
+                        _saslDone = true;
+                        await Direct("CAP END");
+                        continue;
                     case "432" or "433" or "436" or "437" when !_registered:
                         if (++_nickAttempts > 5) throw new IOException(T("Kein freier Nick."));
                         var next = _config.Nick + new string('_', _nickAttempts);
@@ -352,8 +382,10 @@ public sealed partial class Network : IDisposable
                     // Wird der eigene Nick frei, gleich zugreifen.
                     var freed = _config.KeepNick && _registered && m.Command is "QUIT" or "NICK" && m.IsFromUser && !IsMe(m.Nick)
                         && _features.Same(m.Nick!, _desiredNick) && !IsMe(_desiredNick);
+                    var regained = _registered && m.Command == "NICK" && IsMe(m.Nick) && !IsMe(_desiredNick) && _features.Same(m[0], _desiredNick);
                     var stored = Track(m, line);
                     Guard(m);
+                    WatchServices(m, regained);
                     if (freed) Post($"NICK {_desiredNick}");
                     if (m.Command == "001") welcomed = true;
                     var (tags, body) = SplitTags(line);
@@ -371,17 +403,14 @@ public sealed partial class Network : IDisposable
                 if (welcomed)
                 {
                     Log.Write($"{_id}: {T("verbunden")}");
-                    foreach (var command in _config.Perform) queue.Writer.TryWrite(command);
-                    lock (_gate) UpdateAway();
-                    lock (_gate)
-                        foreach (var (channel, key) in _wanted) queue.Writer.TryWrite(key.Length > 0 ? $"JOIN {channel} {key}" : $"JOIN {channel}");
+                    startup = StartOnNetworkAsync(alive.Token);
                 }
             }
         }
         finally
         {
             alive.Cancel();
-            await Task.WhenAll(sender, pinger, reclaimer);
+            await Task.WhenAll(sender, pinger, reclaimer, startup);
         }
     }
 
