@@ -19,7 +19,7 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
     private readonly Channel<string> _outgoing = Channel.CreateBounded<string>(Backlog);
     private readonly CancellationTokenSource _closed = new();
     private readonly StringBuilder _sasl = new();
-    private bool _serverTime;
+    private readonly HashSet<string> _caps = new(StringComparer.Ordinal);
     private bool _negotiating;
     private string _pass = "";
     private string _nick = "";
@@ -29,7 +29,11 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
     private string _account = "";
 
     public string Fingerprint => fingerprint;
-    public bool HasServerTime => _serverTime;
+    public bool HasServerTime => Has("server-time");
+    /// <summary>Ob das Gerät diese IRCv3-Fähigkeit angefordert hat.</summary>
+    public bool Has(string capability) => _caps.Contains(capability);
+    /// <summary>Ob das Gerät sich bei "*modernirc" gemeldet hat.</summary>
+    public bool UsesModule { get; set; }
     /// <summary>Unter diesem Namen merkt sich der Bouncer, was das Gerät schon hat.</summary>
     public string DeviceId { get; private set; } = "";
     /// <summary>Ob das Gerät alles Verpasste bekommen hat.</summary>
@@ -40,9 +44,12 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
     public void Close() => _closed.Cancel();
 
     /// <param name="time">Wann die Nachricht kam, ohne Angabe jetzt.</param>
-    public void Send(string line, DateTimeOffset? time = null)
+    public void Send(string line, DateTimeOffset? time = null, IReadOnlyList<string>? tags = null)
     {
-        if (_serverTime) line = $"@time={(time ?? DateTimeOffset.UtcNow).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture)} {line}";
+        var all = new List<string>();
+        if (HasServerTime) all.Add($"time={(time ?? DateTimeOffset.UtcNow).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture)}");
+        if (tags is not null) all.AddRange(tags);
+        if (all.Count > 0) line = $"@{string.Join(';', all)} {line}";
         // Wer nicht mehr abholt, wird getrennt, statt den Speicher zu füllen.
         if (!_outgoing.Writer.TryWrite(line)) _closed.Cancel();
     }
@@ -146,14 +153,23 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
         {
             case "LS":
                 _negotiating = true;
-                Send($":{Network.ServerName} CAP {nick} LS :sasl server-time");
+                // Ab Version 302 darf hinter einer Fähigkeit ein Wert stehen.
+                var offered = string.Join(' ', Caps.Offered.Select(c => c == "sasl" && int.TryParse(m[1], out var version) && version >= 302 ? "sasl=PLAIN,EXTERNAL" : c));
+                Send($":{Network.ServerName} CAP {nick} LS :{offered}");
+                break;
+            case "LIST":
+                Send($":{Network.ServerName} CAP {nick} LIST :{string.Join(' ', _caps)}");
                 break;
             case "REQ":
                 _negotiating = true;
                 var wanted = m[1].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                var known = wanted.All(c => c is "sasl" or "server-time");
-                if (known && wanted.Contains("server-time")) _serverTime = true;
-                Send($":{Network.ServerName} CAP {nick} {(known ? "ACK" : "NAK")} :{m[1]}");
+                var known = wanted.All(c => Caps.Offered.Contains(c.TrimStart('-')));
+                var answer = $":{Network.ServerName} CAP {nick} {(known ? "ACK" : "NAK")} :{m[1]}";
+                Send(answer);
+                if (!known) break;
+                foreach (var capability in wanted)
+                    if (capability.StartsWith('-')) _caps.Remove(capability[1..]);
+                    else _caps.Add(capability);
                 break;
             case "END": _negotiating = false; break;
         }

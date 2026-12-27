@@ -27,17 +27,24 @@ public sealed partial class Network
     }
 
     /// <summary>Läuft unter <see cref="_gate"/>.</summary>
-    private void Store(string target, string nick, string command, string text, string host = "")
+    /// <returns>Die Kennung der Nachricht, leer, wenn sie nicht gespeichert wurde.</returns>
+    private string Store(string target, string nick, string command, string text, string host = "", long? time = null, string msgid = "")
     {
         var kind = command == "NOTICE" ? "notice" : "msg";
         if (text.StartsWith('\u0001'))
         {
             // Von allem CTCP ist nur /me eine Nachricht. Verschlüsseltes und Anfragen wären später wertlos.
-            if (!text.StartsWith("\u0001ACTION ", StringComparison.Ordinal)) return;
+            if (!text.StartsWith("\u0001ACTION ", StringComparison.Ordinal)) return "";
             (kind, text) = ("action", text["\u0001ACTION ".Length..].TrimEnd('\u0001'));
         }
-        if (text.Length == 0 || (!_features.IsChannel(target) && IsSecretPartner(target))) return;
-        Try(archive => archive.Add(target, nick, host, kind, text));
+        if (text.Length == 0 || (!_features.IsChannel(target) && IsSecretPartner(target))) return "";
+        var id = "";
+        Try(archive =>
+        {
+            var row = archive.Add(target, nick, host, kind, text, time, msgid);
+            id = msgid.Length > 0 ? msgid : "b" + row;
+        });
+        return id;
     }
 
     /// <summary>Ein volles oder kaputtes Archiv darf den Chat nicht aufhalten.</summary>
@@ -59,18 +66,7 @@ public sealed partial class Network
     {
         var seen = archive.Seen(client.DeviceId);
         foreach (var m in archive.Since(seen ?? 0, seen is null ? NewDeviceLines : KnownDeviceLines))
-        {
-            var isChannel = _features.IsChannel(m.Target);
-            if (isChannel && !_wanted.Keys.Any(c => _features.Same(c, m.Target))) continue;
-            var time = DateTimeOffset.FromUnixTimeMilliseconds(m.Time);
-            var text = client.HasServerTime ? m.Text : $"[{time.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)}] {m.Text}";
-            if (m.Kind == "action") text = $"\u0001ACTION {text}\u0001";
-            // Mit der echten Adresse, an ihr erkennt der Client z. B. die Gegenseite bei DCC.
-            var from = IsMe(m.Nick) ? Self : $"{m.Nick}!{(m.Host.Length > 0 ? m.Host : $"{m.Nick}@{ServerName}")}";
-            // Private Nachrichten anderer gehen an mich, meine eigenen an das Gegenüber.
-            var target = isChannel || IsMe(m.Nick) ? m.Target : Nick;
-            client.Send($":{from} {(m.Kind == "notice" ? "NOTICE" : "PRIVMSG")} {target} :{text}", time);
-        }
+            if (!_features.IsChannel(m.Target) || _wanted.Keys.Any(c => _features.Same(c, m.Target))) SendStored(client, m, []);
         client.CaughtUp = true;
     });
 
@@ -91,6 +87,7 @@ public sealed partial class Network
             client.UsesRelay = true;
             Reply(client, "RELAY ON");
         }
+        if (verb == "HELLO") client.UsesModule = true;
         if (_archive is null) client.Notice(Nick, T("Es gibt kein Archiv."));
 
         Try(archive =>
@@ -105,7 +102,7 @@ public sealed partial class Network
                 // Die Zeit setzt der Bouncer, so spielt die Uhr der Geräte keine Rolle.
                 var time = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 archive.Mark(words[1], time);
-                foreach (var other in _clients.Where(c => c != client)) Reply(other, $"READ {time} {words[1]}");
+                Tell(client, words[1], time);
             }
             // SEARCH <Anfrage> <Höchstzahl> <Gespräch oder *> <Wörter>
             else if (verb == "SEARCH" && words.Length >= 5 && Number(words[1], out _) && Number(words[2], out var most))

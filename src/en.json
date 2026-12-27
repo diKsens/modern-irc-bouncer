@@ -64,5 +64,6 @@
   "Das Angebot ist abgelaufen oder schon angenommen.": "The offer has expired or was already accepted.",
   "Diese Übertragung geht über das Relais nicht.": "The relay cannot handle this transfer.",
   "Die Datei ist zu groß für das Relais.": "The file is too large for the relay.",
-  "dcc braucht eine IP-Adresse, TLS und einen Portbereich ab 1024.": "dcc needs an IP address, TLS and a port range starting at 1024."
+  "dcc braucht eine IP-Adresse, TLS und einen Portbereich ab 1024.": "dcc needs an IP address, TLS and a port range starting at 1024.",
+  "Ungültige Anfrage": "Invalid request"
 }

@@ -16,8 +16,9 @@ public sealed partial class Network
 
     /// <summary>Ein CTCP "DCC …" der Gegenseite. Läuft unter <see cref="_gate"/>.</summary>
     /// <returns>Welche Geräte die Zeile nicht unverändert bekommen sollen.</returns>
-    private bool OnPeerDcc(string nick, string argument)
+    private bool OnPeerDcc(string from, string argument)
     {
+        var nick = from.Split('!')[0];
         if (_relay is not { IsEnabled: true } relay) return false;
         var (kind, _, fields) = DccRequest.Split(argument);
 
@@ -46,7 +47,7 @@ public sealed partial class Network
         var id = ++_lastOffer;
         _offers[id] = (nick, request, DateTime.UtcNow);
         foreach (var client in _clients.Where(c => c.UsesRelay))
-            Reply(client, $"RELAY OFFER {id} {nick} {(request.IsChat ? "CHAT" : "SEND")} {request.Size} {request.FileName}");
+            Reply(client, $"RELAY OFFER {id} {from} {(request.IsChat ? "CHAT" : "SEND")} {request.Size} {request.FileName}");
         return true;
     }
 

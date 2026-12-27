@@ -214,7 +214,9 @@ public sealed class Relay(DccConfig config)
             client = await session.Client.Task.WaitAsync(ClientWait, end.Token);
             (peer, var address) = await connecting;
             session.Peer.TrySetResult((peer, address));
-            await client.WriteAsync(Encoding.ASCII.GetBytes($"OK {session.StartAt} {address}\r\n"), end.Token);
+            // Kam die Gegenseite auf unseren Port, kann das jeder sein. Mit der Adresse prüft der Client, ob sie zum Nick passt.
+            var seen = listener is null ? "" : $" {address}";
+            await client.WriteAsync(Encoding.ASCII.GetBytes($"OK {session.StartAt}{seen}\r\n"), end.Token);
             await client.FlushAsync(end.Token);
 
             end.CancelAfter(IdleLimit);

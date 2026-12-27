@@ -24,7 +24,7 @@ public sealed partial class Network : IDisposable
         public string TopicBy = "";
         public string TopicAt = "";
         /// <summary>Gefaltete Nicks mit Schreibweise und Rangmodi.</summary>
-        public readonly Dictionary<string, (string Nick, string Modes)> Members = [];
+        public readonly Dictionary<string, (string Nick, string Modes, string Host)> Members = [];
     }
 
     private readonly object _gate = new();
@@ -42,6 +42,9 @@ public sealed partial class Network : IDisposable
     private readonly List<(string Command, string Text)> _welcome = [];
     private ServerFeatures _features = new();
     private Channel<string>? _queue;
+    /// <summary>Die Fähigkeiten, die das Netz bestätigt hat.</summary>
+    private readonly HashSet<string> _upstream = new(StringComparer.Ordinal);
+    private string _account = "";
     private bool _registered;
     private int _nickAttempts;
 
@@ -75,12 +78,14 @@ public sealed partial class Network : IDisposable
                 foreach (var (command, text) in _welcome) client.Send($":{ServerName} {command} {Nick} {text}");
             }
             else client.Send($":{ServerName} 001 {Nick} :{T("Willkommen beim Bouncer")}");
+            if (client.Has("draft/chathistory")) client.Send($":{ServerName} 005 {Nick} CHATHISTORY={MaxHistory} MSGREFTYPES=timestamp,msgid :are supported by this server");
             client.Send($":{ServerName} 376 {Nick} :End of /MOTD command.");
             if (!_registered) client.Notice(Nick, T("Der Bouncer ist gerade nicht mit {0} verbunden und versucht es weiter.", _config.Name));
 
             foreach (var room in _rooms.Values) Describe(client, room);
             // Ohne Netz sind die Channels noch nicht betreten, dann beim nächsten Mal.
-            if (_registered) Replay(client);
+            // Wer chathistory kann, holt sich das Verpasste selbst.
+            if (_registered && !client.Has("draft/chathistory")) Replay(client);
             _clients.Add(client);
         }
     }
@@ -97,7 +102,7 @@ public sealed partial class Network : IDisposable
     /// <summary>Beitritt, Topic und Namensliste, so wie der Server sie beim Betreten schickt.</summary>
     private void Describe(ClientConnection client, Room room)
     {
-        client.Send($":{Self} JOIN {room.Name}");
+        client.Send(client.Has("extended-join") ? $":{Self} JOIN {room.Name} {(_account.Length > 0 ? _account : "*")} :{RealName}" : $":{Self} JOIN {room.Name}");
         if (room.Topic.Length > 0)
         {
             client.Send($":{ServerName} 332 {Nick} {room.Name} :{room.Topic}");
@@ -105,14 +110,16 @@ public sealed partial class Network : IDisposable
         }
 
         var line = new StringBuilder();
-        foreach (var (nick, modes) in room.Members.Values)
+        foreach (var (nick, modes, host) in room.Members.Values)
         {
-            var rank = _features.PrefixModes.IndexOf(modes.OrderBy(_features.PrefixModes.IndexOf).FirstOrDefault());
-            var name = rank >= 0 ? _features.PrefixSymbols[rank] + nick : nick;
+            var ranks = string.Concat(modes.Select(mode => _features.PrefixModes.IndexOf(mode)).Where(i => i >= 0).Order().Select(i => _features.PrefixSymbols[i]));
+            if (!client.Has("multi-prefix") && ranks.Length > 1) ranks = ranks[..1];
+            var name = ranks + (client.Has("userhost-in-names") && host.Length > 0 ? $"{nick}!{host}" : nick);
             if (line.Length > 0 && Encoding.UTF8.GetByteCount(line.ToString()) + Encoding.UTF8.GetByteCount(name) > 350) Flush();
             line.Append(line.Length > 0 ? " " : "").Append(name);
         }
         if (line.Length > 0) Flush();
+        if (client.Has("draft/read-marker")) Try(archive => SendMark(client, room.Name, archive.MarkOf(room.Name)));
         client.Send($":{ServerName} 366 {Nick} {room.Name} :End of /NAMES list.");
 
         void Flush()
@@ -133,10 +140,25 @@ public sealed partial class Network : IDisposable
                 Ask(client, m[1]);
                 return;
             }
+            if (m.Command == "CHATHISTORY")
+            {
+                OnChatHistory(client, m);
+                return;
+            }
+            if (m.Command == "MARKREAD")
+            {
+                OnMarkRead(client, m);
+                return;
+            }
+
+            var (tags, body) = SplitTags(line);
+            // Nur Tags von Client zu Client dürfen weiter, alles andere setzt der Server.
+            tags = client.Has("message-tags") ? string.Join(';', tags.Split(';').Where(t => t.StartsWith('+'))) : "";
+            var isChat = m.Command is "PRIVMSG" or "NOTICE" && m.Parameters.Count >= 2 || m.Command == "TAGMSG" && m.Parameters.Count >= 1;
 
             if (!_registered || _queue is null)
             {
-                client.Notice(Nick, T("Nicht gesendet: Der Bouncer ist gerade nicht mit {0} verbunden.", _config.Name));
+                if (m.Command != "TAGMSG") client.Notice(Nick, T("Nicht gesendet: Der Bouncer ist gerade nicht mit {0} verbunden.", _config.Name));
                 return;
             }
 
@@ -148,26 +170,49 @@ public sealed partial class Network : IDisposable
                     if (i < keys.Length && keys[i].Length > 0) _keys[_features.Fold(channel)] = keys[i];
             }
 
-            if (!_queue.Writer.TryWrite(line))
+            var outgoing = body;
+            if (_upstream.Contains("message-tags") && tags.Length > 0 && Encoding.UTF8.GetByteCount($"@{tags} {body}") <= IrcConnection.MaxLineBytes)
+                outgoing = $"@{tags} {body}";
+            // Ohne message-tags beim Netz gibt es kein TAGMSG.
+            else if (m.Command == "TAGMSG") return;
+
+            if (!_queue.Writer.TryWrite(outgoing))
             {
                 client.Notice(Nick, T("Nicht gesendet: Zu viele Zeilen warten auf den Versand."));
                 return;
             }
 
-            // Die anderen Geräte sollen sehen, was dieses geschrieben hat. Der Server schickt es nicht zurück.
-            if (m.Command is "PRIVMSG" or "NOTICE" && m.Parameters.Count >= 2)
-                foreach (var target in m[0].Split(',', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    Broadcast($":{Self} {m.Command} {target} :{m[1]}", except: client);
-                    Store(target, Nick, m.Command, m[1]);
-                }
+            // Die anderen Geräte sollen sehen, was dieses geschrieben hat, es selbst nur mit echo-message.
+            if (!isChat) return;
+            foreach (var target in m[0].Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var echo = m.Command == "TAGMSG" ? $":{Self} TAGMSG {target}" : $":{Self} {m.Command} {target} :{m[1]}";
+                var msgid = m.Command == "TAGMSG" ? "" : Store(target, Nick, m.Command, m[1]);
+                var all = msgid.Length > 0 ? $"{tags};msgid={msgid}" : tags;
+                Deliver(IrcMessage.Parse(echo)!, echo, all, client.Has("echo-message") ? null : client);
+            }
         }
     }
 
-    private void Broadcast(string line, ClientConnection? except = null, bool skipRelayClients = false)
+    private static (string Tags, string Line) SplitTags(string line)
+    {
+        if (!line.StartsWith('@') || line.IndexOf(' ') is not (> 0 and var space)) return ("", line);
+        return (line[1..space], line[(space + 1)..].TrimStart(' '));
+    }
+
+    /// <summary>Gibt eine Zeile an die Geräte, jedem in der Form, die es versteht. Läuft unter <see cref="_gate"/>.</summary>
+    private void Deliver(IrcMessage m, string line, string tags = "", ClientConnection? except = null, bool skipRelayClients = false)
     {
         foreach (var client in _clients)
-            if (client != except && !(skipRelayClients && client.UsesRelay)) client.Send(line);
+        {
+            if (client == except || (skipRelayClients && client.UsesRelay)) continue;
+            if (Caps.Adapt(m, line, client, _features, Nick) is { } adapted) client.Send(adapted, m.Time, Caps.Tags(tags, client));
+        }
+    }
+
+    private void Broadcast(string line)
+    {
+        foreach (var client in _clients) client.Send(line);
     }
 
     private void Notice(string text)
@@ -200,6 +245,8 @@ public sealed partial class Network : IDisposable
                 _registered = false;
                 _queue = null;
                 _rooms.Clear();
+                _upstream.Clear();
+                _account = "";
             }
 
             if (DateTime.UtcNow - started > TimeSpan.FromMinutes(5)) delay = TimeSpan.FromSeconds(5);
@@ -232,15 +279,18 @@ public sealed partial class Network : IDisposable
             _userHost = "";
             _nickAttempts = 0;
             _queue = queue;
+            _upstream.Clear();
         }
 
         Task Direct(string line) => connection.SendAsync(line, urgent: true, alive.Token);
 
         if (_config.ServerPassword.Length > 0) await Direct($"PASS :{_config.ServerPassword}");
-        if (_config.AccountPassword.Length > 0) await Direct("CAP REQ :sasl");
+        // Ein Server ohne IRCv3 überhört das und meldet uns gleich an.
+        await Direct("CAP LS 302");
+        var offered = new List<string>();
         Rename(_config.Nick);
         await Direct($"NICK {_config.Nick}");
-        await Direct($"USER {UserName(_config.Nick)} 0 * :{(_config.RealName.Length > 0 ? _config.RealName : _config.Nick)}");
+        await Direct($"USER {UserName(_config.Nick)} 0 * :{RealName}");
 
         var sender = SendQueuedAsync(connection, queue.Reader, alive.Token);
         var pinger = PingAsync(connection, alive.Token);
@@ -255,11 +305,13 @@ public sealed partial class Network : IDisposable
                     case "PING": await Direct($"PONG :{m.Last}"); continue;
                     case "PONG": continue;
                     case "CAP":
-                        if (m[1].Equals("ACK", StringComparison.OrdinalIgnoreCase)) await Direct("AUTHENTICATE PLAIN");
-                        else if (m[1].Equals("NAK", StringComparison.OrdinalIgnoreCase)) await Direct("CAP END");
+                        await OnCapabilityAsync(m, offered, Direct);
                         continue;
                     case "AUTHENTICATE" when m[0] == "+": await AuthenticateAsync(Direct); continue;
-                    case "900" or "901" or "908": continue;
+                    case "900":
+                        _account = m[2];
+                        continue;
+                    case "901" or "908": continue;
                     case "902" or "904" or "905" or "906":
                         Log.Write($"{_id}: {T("SASL-Anmeldung abgelehnt: {0}", m.Last)}");
                         Notice(T("SASL-Anmeldung abgelehnt: {0}", m.Last));
@@ -277,12 +329,19 @@ public sealed partial class Network : IDisposable
                 var welcomed = false;
                 lock (_gate)
                 {
-                    Track(m);
+                    var stored = Track(m, line);
                     if (m.Command == "001") welcomed = true;
                     var handled = m.Command == "PRIVMSG" && m.IsFromUser && IsMe(m[0]) && m[1].StartsWith("\u0001DCC ", StringComparison.Ordinal)
-                        && OnPeerDcc(m.Nick!, m[1][5..].TrimEnd('\u0001'));
+                        && OnPeerDcc(m.Prefix!, m[1][5..].TrimEnd('\u0001'));
+                    var (tags, body) = SplitTags(line);
+                    if (stored.Length > 0 && !tags.Contains("msgid=")) tags = $"{tags};msgid={stored}";
                     // Geräte mit Relais bekommen das Angebot als eigene Nachricht, die anderen unverändert.
-                    Broadcast(line.StartsWith('@') ? line[(line.IndexOf(' ') + 1)..] : line, skipRelayClients: handled);
+                    Deliver(m, body, tags, skipRelayClients: handled);
+                    if (m.Command == "JOIN" && IsMe(m.Nick))
+                        Try(archive =>
+                        {
+                            foreach (var client in _clients.Where(c => c.Has("draft/read-marker"))) SendMark(client, m[0], archive.MarkOf(m[0]));
+                        });
                 }
                 if (welcomed)
                 {
@@ -297,6 +356,38 @@ public sealed partial class Network : IDisposable
         {
             alive.Cancel();
             await Task.WhenAll(sender, pinger);
+        }
+    }
+
+    private string RealName => _config.RealName.Length > 0 ? _config.RealName : _config.Nick;
+
+    private static string HostOf(string? prefix) => prefix?.IndexOf('!') is >= 0 and var bang ? prefix[(bang + 1)..] : "";
+
+    /// <summary>Die Antworten des Netzes beim Aushandeln, auch später bei cap-notify.</summary>
+    private async Task OnCapabilityAsync(IrcMessage m, List<string> offered, Func<string, Task> send)
+    {
+        var verb = m[1].ToUpperInvariant();
+        var names = m.Last.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(c => c.Split('=')[0]).ToList();
+        var wanted = _config.AccountPassword.Length > 0 ? Caps.Upstream.Append("sasl") : Caps.Upstream;
+        switch (verb)
+        {
+            case "LS" or "NEW":
+                offered.AddRange(names);
+                if (m[2] == "*") return; // Die Liste geht noch weiter.
+                var request = offered.Intersect(wanted).ToList();
+                offered.Clear();
+                if (request.Count > 0) await send($"CAP REQ :{string.Join(' ', request)}");
+                else if (verb == "LS") await send("CAP END");
+                break;
+            case "ACK":
+                lock (_gate) _upstream.UnionWith(names);
+                if (names.Contains("sasl") && _config.AccountPassword.Length > 0) await send("AUTHENTICATE PLAIN");
+                else if (!_registered) await send("CAP END");
+                break;
+            case "NAK" when !_registered: await send("CAP END"); break;
+            case "DEL":
+                lock (_gate) _upstream.ExceptWith(names);
+                break;
         }
     }
 
@@ -363,8 +454,9 @@ public sealed partial class Network : IDisposable
     private Room? Find(string channel) => _rooms.GetValueOrDefault(_features.Fold(channel));
 
     /// <summary>Läuft unter <see cref="_gate"/> und vor dem Weiterreichen, damit die Geräte denselben Stand sehen.</summary>
-    private void Track(IrcMessage m)
+    private string Track(IrcMessage m, string line)
     {
+        var stored = "";
         var sender = m.Nick is { } nick ? _features.Fold(nick) : "";
         if (IsMe(m.Nick) && m.IsFromUser) _userHost = m.Prefix![(m.Prefix!.IndexOf('!') + 1)..];
         switch (m.Command)
@@ -372,8 +464,10 @@ public sealed partial class Network : IDisposable
             case "PRIVMSG" or "NOTICE" when m.IsFromUser && !IsMe(m.Nick):
                 // Gespeichert wird unter dem Channel oder, privat, unter dem Gegenüber.
                 var host = m.Prefix![(m.Prefix!.IndexOf('!') + 1)..];
-                if (_features.IsChannel(m[0])) Store(m[0], m.Nick!, m.Command, m[1], host);
-                else if (IsMe(m[0])) Store(m.Nick!, m.Nick!, m.Command, m[1], host);
+                var msgid = SplitTags(line).Tags.Split(';').FirstOrDefault(t => t.StartsWith("msgid=", StringComparison.Ordinal))?["msgid=".Length..] ?? "";
+                var time = m.Time?.ToUnixTimeMilliseconds();
+                if (_features.IsChannel(m[0])) stored = Store(m[0], m.Nick!, m.Command, m[1], host, time, msgid);
+                else if (IsMe(m[0])) stored = Store(m.Nick!, m.Nick!, m.Command, m[1], host, time, msgid);
                 break;
             case "001" or "002" or "003" or "004" or "005":
                 if (m.Command == "001")
@@ -382,7 +476,7 @@ public sealed partial class Network : IDisposable
                     // Geräte, die schon warten, führen noch den alten Nick.
                     Rename(m[0]);
                 }
-                _welcome.Add((m.Command, string.Join(' ', m.Parameters.Skip(1).Select((p, i) => i == m.Parameters.Count - 2 && (p.Contains(' ') || p.StartsWith(':')) ? ":" + p : p))));
+                _welcome.Add((m.Command, string.Join(' ', m.Parameters.Skip(1).Where(p => !p.StartsWith("CHATHISTORY=", StringComparison.Ordinal) && !p.StartsWith("MSGREFTYPES=", StringComparison.Ordinal)).Select((p, i) => i == m.Parameters.Count - 2 && (p.Contains(' ') || p.StartsWith(':')) ? ":" + p : p))));
                 if (m.Command == "005") _features.Apply(m.Parameters.Skip(1).SkipLast(1));
                 break;
             case "JOIN":
@@ -391,7 +485,7 @@ public sealed partial class Network : IDisposable
                     _rooms[_features.Fold(m[0])] = new(m[0]);
                     Remember(m[0], join: true);
                 }
-                if (Find(m[0]) is { } joined) joined.Members[sender] = (m.Nick!, "");
+                if (Find(m[0]) is { } joined) joined.Members[sender] = (m.Nick!, "", HostOf(m.Prefix));
                 break;
             case "PART":
                 if (IsMe(m.Nick))
@@ -410,9 +504,15 @@ public sealed partial class Network : IDisposable
                 break;
             case "NICK":
                 foreach (var room in _rooms.Values)
-                    if (room.Members.Remove(sender, out var member)) room.Members[_features.Fold(m[0])] = (m[0], member.Modes);
+                    if (room.Members.Remove(sender, out var member)) room.Members[_features.Fold(m[0])] = (m[0], member.Modes, member.Host);
                 if (IsMe(m.Nick)) Nick = m[0];
                 break;
+            case "CHGHOST":
+                foreach (var room in _rooms.Values)
+                    if (room.Members.TryGetValue(sender, out var changed)) room.Members[sender] = (changed.Nick, changed.Modes, $"{m[0]}@{m[1]}");
+                if (IsMe(m.Nick)) _userHost = $"{m[0]}@{m[1]}";
+                break;
+            case "ACCOUNT" when IsMe(m.Nick): _account = m[0] == "*" ? "" : m[0]; break;
             case "MODE" when Find(m[0]) is { } channel:
                 TrackModes(channel, m);
                 break;
@@ -425,15 +525,17 @@ public sealed partial class Network : IDisposable
             case "353" when Find(m[2]) is { } channel:
                 foreach (var entry in m[3].Split(' ', StringSplitOptions.RemoveEmptyEntries))
                 {
-                    var name = entry.TrimStart([.. _features.PrefixSymbols]);
-                    var modes = string.Concat(entry[..^name.Length].Select(s => _features.PrefixModes[_features.PrefixSymbols.IndexOf(s)]));
+                    var full = entry.TrimStart([.. _features.PrefixSymbols]);
+                    var name = full.Split('!')[0];
+                    var modes = string.Concat(entry[..^full.Length].Select(s => _features.PrefixModes[_features.PrefixSymbols.IndexOf(s)]));
                     var key = _features.Fold(name);
                     // Ohne multi-prefix nennt der Server nur den höchsten Rang, was schon bekannt ist, bleibt.
-                    var known = channel.Members.TryGetValue(key, out var old) ? old.Modes : "";
-                    channel.Members[key] = (name, string.Concat(known.Union(modes)));
+                    var (known, host2) = channel.Members.TryGetValue(key, out var old) ? (old.Modes, old.Host) : ("", "");
+                    channel.Members[key] = (name, string.Concat(known.Union(modes)), full.Contains('!') ? HostOf(full) : host2);
                 }
                 break;
         }
+        return stored;
     }
 
     private void TrackModes(Room channel, IrcMessage m)
@@ -449,7 +551,7 @@ public sealed partial class Network : IDisposable
                 if (!_features.PrefixModes.Contains(mode)) continue;
                 var key = _features.Fold(parameter);
                 if (channel.Members.TryGetValue(key, out var member))
-                    channel.Members[key] = (member.Nick, adding ? string.Concat(member.Modes.Union([mode])) : member.Modes.Replace(mode.ToString(), ""));
+                    channel.Members[key] = (member.Nick, adding ? string.Concat(member.Modes.Union([mode])) : member.Modes.Replace(mode.ToString(), ""), member.Host);
             }
         }
     }

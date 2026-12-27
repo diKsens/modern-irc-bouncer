@@ -15,6 +15,7 @@ Ein Bouncer für [Modern IRC Client](https://github.com/diKsens/modern-irc-clien
 - Liefert jedem Gerät nach, was es verpasst hat
 - Archiv mit Suche und gemeinsamer Lesestand (mit Modern IRC Client)
 - DCC-Relais für Dateien und Chat hinter CGNAT (mit Modern IRC Client)
+- IRCv3 zum Netz und zu den Geräten, auch `draft/chathistory` und `draft/read-marker`
 - Nach 5 falschen Anmeldungen ist eine Adresse 10 Minuten gesperrt
 
 ## Einrichten

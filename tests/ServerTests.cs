@@ -275,7 +275,8 @@ public sealed class ServerTests : IAsyncLifetime
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         await peer.Send($"PRIVMSG {nick} :\u0001DCC SEND \"a b.txt\" 2130706433 {port} 5\u0001");
         var offer = await device.Until("RELAY OFFER");
-        Assert.EndsWith($"{friend} SEND 5 a b.txt", offer);
+        Assert.Contains($" {friend}!", offer);
+        Assert.EndsWith(" SEND 5 a b.txt", offer);
         var id = offer.Split("RELAY OFFER ")[1].Split(' ')[0];
         await device.Send($"PRIVMSG *modernirc :RELAY ACCEPT {id} 0");
         var token = (await device.Until("RELAY GO A")).Split(' ')[^1];
@@ -285,7 +286,7 @@ public sealed class ServerTests : IAsyncLifetime
         using (var sender = await listener.AcceptTcpClientAsync(_stop.Token))
         {
             await sender.GetStream().WriteAsync("hallo"u8.ToArray(), _stop.Token);
-            Assert.StartsWith("OK 0 ", await download.Line());
+            Assert.Equal("OK 0", await download.Line());
             Assert.Equal("hallo", await download.Bytes(5));
             await download.Raw([0, 0, 0, 5]);
             var ack = new byte[4];
@@ -311,6 +312,72 @@ public sealed class ServerTests : IAsyncLifetime
         var thief = await Connect(tls: true);
         await thief.Send($"RELAY {token}");
         await Assert.ThrowsAnyAsync<IOException>(() => thief.Until("OK"));
+    }
+
+    [Fact]
+    public async Task Speaks_ircv3_with_devices_that_ask_for_it()
+    {
+        if (Upstream is null) return;
+        var nick = "c" + Random.Shared.Next(10000, 99999);
+        var friend = nick + "f";
+        var channel = "#" + nick;
+        var hash = Passwords.Hash("geheim123");
+        Start(new[] { new { name = "anna", passwordHash = hash, networks = new[] { Network(nick, channel) } } }, tls: false);
+        await Task.Delay(1500);
+
+        var modern = await Connect();
+        await modern.Send("CAP LS 302");
+        Assert.Contains("draft/chathistory", await modern.Until(" LS "));
+        await modern.Send("CAP REQ :message-tags server-time batch echo-message draft/chathistory draft/read-marker", "PASS :anna/test:geheim123", "NICK a", "USER a 0 * :a", "CAP END");
+        await modern.Until(" ACK ");
+        await modern.Until("CHATHISTORY=200");
+        await modern.Until($" MARKREAD {channel} *");
+        await modern.Until(" 366 ");
+
+        var plain = await Connect();
+        await plain.Send("PASS :anna/test:geheim123", "NICK b", "USER b 0 * :b");
+        await plain.Until(" 366 ");
+
+        var peer = await Plain(Upstream);
+        await peer.Send($"NICK {friend}", "USER f 0 * :f");
+        await peer.Until(" 001 ");
+        await peer.Send($"JOIN {channel}");
+        await peer.Until(" 366 ");
+        foreach (var text in new[] { "eins", "zwei", "drei" }) await peer.Send($"PRIVMSG {channel} :{text}");
+        var live = await modern.Until(":drei");
+        Assert.StartsWith("@time=", live);
+        Assert.Contains("msgid=", live);
+        Assert.DoesNotContain("msgid=", await plain.Until(":drei"));
+
+        // Eigene Zeilen kommen nur mit echo-message zurück, bei den anderen Geräten immer.
+        await modern.Send($"PRIVMSG {channel} :vier");
+        Assert.Contains("msgid=", await modern.Until(":vier"));
+        await plain.Until(":vier");
+
+        await modern.Send($"CHATHISTORY LATEST {channel} * 2");
+        var open = await modern.Until(" BATCH +");
+        Assert.DoesNotContain("chathistory-end", open);
+        var third = await modern.Until("PRIVMSG");
+        Assert.Contains(":drei", third);
+        Assert.Contains(":vier", await modern.Until("PRIVMSG"));
+        await modern.Until(" BATCH -");
+
+        var id = third.Split("msgid=")[1].Split(';', ' ')[0];
+        await modern.Send($"CHATHISTORY BEFORE {channel} msgid={id} 10");
+        Assert.Contains("chathistory-end", await modern.Until(" BATCH +"));
+        Assert.Contains(":eins", await modern.Until("PRIVMSG"));
+        Assert.Contains(":zwei", await modern.Until("PRIVMSG"));
+        await modern.Until(" BATCH -");
+
+        await modern.Send("CHATHISTORY TARGETS timestamp=2020-01-01T00:00:00.000Z timestamp=2099-01-01T00:00:00.000Z 10");
+        await modern.Until($"CHATHISTORY TARGETS {channel} ");
+
+        var stamp = third.Split("time=")[1].Split(';', ' ')[0];
+        await modern.Send($"MARKREAD {channel} timestamp={stamp}");
+        await modern.Until($"MARKREAD {channel} timestamp={stamp}");
+        // Zurück geht der Stand nicht.
+        await modern.Send($"MARKREAD {channel} timestamp=2020-01-01T00:00:00.000Z");
+        await modern.Until($"MARKREAD {channel} timestamp={stamp}");
     }
 
     [Theory]

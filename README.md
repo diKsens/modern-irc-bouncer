@@ -15,6 +15,7 @@ A bouncer for [Modern IRC Client](https://github.com/diKsens/modern-irc-client) 
 - Delivers what each device missed
 - Archive with search and shared read state (with Modern IRC Client)
 - DCC relay for files and chat when you are behind CGNAT (with Modern IRC Client)
+- IRCv3 towards the network and your devices, including `draft/chathistory` and `draft/read-marker`
 - Blocks an address for 10 minutes after 5 failed logins
 
 ## Set up
