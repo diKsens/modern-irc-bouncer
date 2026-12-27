@@ -28,7 +28,7 @@ public sealed partial class Network : IDisposable
     }
 
     private readonly object _gate = new();
-    private readonly NetworkConfig _config;
+    private NetworkConfig _config;
     private readonly ChannelStore _store;
     private readonly string _id;
     private readonly string _user;
@@ -272,18 +272,43 @@ public sealed partial class Network : IDisposable
 
     // ---- Verbindung zum Netz ----
 
+    /// <summary>Bricht die laufende Verbindung ab, um sofort neu zu verbinden.</summary>
+    private CancellationTokenSource _kick = new();
+    private int _attempt;
+    private ServerAddress _server = new();
+
+    public void Reconnect()
+    {
+        lock (_gate)
+        {
+            _attempt = 0;
+            _ = _kick.CancelAsync();
+        }
+    }
+
     public async Task RunAsync(CancellationToken ct)
     {
         var delay = TimeSpan.FromSeconds(5);
         while (!ct.IsCancellationRequested)
         {
             var started = DateTime.UtcNow;
+            CancellationTokenSource kick;
+            lock (_gate)
+            {
+                if (_kick.IsCancellationRequested) _kick = new();
+                kick = _kick;
+                // Reihum die erste Adresse und die Ersatzserver.
+                var servers = _config.Fallbacks.Prepend(new() { Host = _config.Host, Port = _config.Port, Tls = _config.Tls }).ToList();
+                _server = servers[_attempt++ % servers.Count];
+            }
+            using var both = CancellationTokenSource.CreateLinkedTokenSource(ct, kick.Token);
             try
             {
-                await ConnectOnceAsync(ct);
+                await ConnectOnceAsync(both.Token);
                 Report(T("Der Server hat die Verbindung geschlossen."));
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (OperationCanceledException) when (kick.IsCancellationRequested) { Report(T("Verbindet neu.")); }
             catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or InvalidDataException or OperationCanceledException or ObjectDisposedException or ArgumentException)
             {
                 Report(ex is OperationCanceledException ? T("Zeitüberschreitung.") : ex.Message);
@@ -298,9 +323,15 @@ public sealed partial class Network : IDisposable
                 _account = "";
             }
 
-            if (DateTime.UtcNow - started > TimeSpan.FromMinutes(5)) delay = TimeSpan.FromSeconds(5);
-            try { await Task.Delay(delay, ct); }
-            catch (OperationCanceledException) { return; }
+            if (DateTime.UtcNow - started > TimeSpan.FromMinutes(5))
+            {
+                delay = TimeSpan.FromSeconds(5);
+                lock (_gate) _attempt = 0;
+            }
+            if (kick.IsCancellationRequested) delay = TimeSpan.FromSeconds(1);
+            try { await Task.Delay(delay, kick.IsCancellationRequested ? ct : both.Token); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (OperationCanceledException) { delay = TimeSpan.FromSeconds(5); continue; }
             delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 300));
         }
     }
@@ -324,7 +355,7 @@ public sealed partial class Network : IDisposable
         // Das Netz fragt gleich nach dem Verbinden, noch während TLS ausgehandelt wird.
         connection.SocketConnected = (local, remote) => Ident?.Add(connection, local, remote, UserName(_config.Nick));
         using var forget = new Forget(() => Ident?.Remove(connection));
-        await connection.ConnectAsync(_config.Host, _config.Port, _config.Tls, alive.Token);
+        await connection.ConnectAsync(_server.Host, _server.Port, _server.Tls, alive.Token);
         alive.CancelAfter(DeadAfter);
 
         var queue = Channel.CreateBounded<string>(QueueLimit);

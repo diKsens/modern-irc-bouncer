@@ -8,14 +8,16 @@ using System.Security.Cryptography.X509Certificates;
 namespace IrcClient.Bouncer;
 
 /// <summary>Hält die Netzverbindungen und nimmt Geräte an.</summary>
-public sealed class BouncerServer
+public sealed partial class BouncerServer
 {
     private const int MaxConnections = 200;
     private const int MaxFailures = 5;
     private static readonly TimeSpan BlockTime = TimeSpan.FromMinutes(10);
 
-    private readonly BouncerConfig _config;
-    private readonly Dictionary<string, (UserConfig User, Dictionary<string, Network> Networks)> _users = new(StringComparer.OrdinalIgnoreCase);
+    private BouncerConfig _config;
+    /// <summary>Wird bei Änderungen als Ganzes ersetzt, damit Anmeldungen nie einen halben Stand sehen.</summary>
+    private volatile Dictionary<string, (UserConfig User, Dictionary<string, Network> Networks)> _users = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ChannelStore _store;
     private readonly Dictionary<IPAddress, (int Failures, DateTime Since)> _failures = [];
     private readonly SemaphoreSlim _hashing = new(2);
     private readonly SemaphoreSlim _connections = new(MaxConnections);
@@ -32,18 +34,9 @@ public sealed class BouncerServer
         Devices = new DeviceStore(dataFolder);
         Relay = new Relay(config.Dcc) { OffersTunnel = config.UsesTls && config.Previews };
         Ident = new IdentServer(config.Ident);
-        var store = new ChannelStore(Path.Combine(dataFolder, "channels.json"));
+        _store = new ChannelStore(Path.Combine(dataFolder, "channels.json"));
         foreach (var user in config.Users)
-        {
-            var networks = user.Networks.ToDictionary(n => n.Name, n => new Network(user.Name, n, store, dataFolder, Relay, Sync(user.Name)), StringComparer.OrdinalIgnoreCase);
-            _users[user.Name] = (user, networks);
-            foreach (var network in networks.Values)
-            {
-                var folder = Path.Combine(dataFolder, "scripts", user.Name.ToLowerInvariant(), network.Name.ToLowerInvariant());
-                network.Ident = Ident;
-                network.Scripts = new ScriptRunner(this, network, folder, $"{user.Name}/{network.Name}".ToLowerInvariant());
-            }
-        }
+            _users[user.Name] = (user, user.Networks.ToDictionary(n => n.Name, n => Create(user.Name, n), StringComparer.OrdinalIgnoreCase));
         if (config.UsesTls) LoadCertificate(); // Fehler gleich beim Start zeigen.
         _listener = new TcpListener(config.ListenAddress, config.Listen.Port);
         if (config.Listen.Address == "*") _listener.Server.DualMode = true;
@@ -91,7 +84,12 @@ public sealed class BouncerServer
 
     public async Task RunAsync(CancellationToken ct)
     {
-        var networks = _users.Values.SelectMany(u => u.Networks.Values).SelectMany(n => new[] { n.RunAsync(ct), n.Scripts!.RunAsync(ct) }).Append(Ident.RunAsync(ct)).ToList();
+        lock (_change)
+        {
+            _stopping = ct;
+            foreach (var network in Networks) Run(network);
+        }
+        var services = new List<Task> { Ident.RunAsync(ct), WatchConfigAsync(ct) };
         try
         {
             while (true)
@@ -103,7 +101,9 @@ public sealed class BouncerServer
         }
         catch (OperationCanceledException) { }
         finally { _listener.Stop(); }
-        await Task.WhenAll(networks);
+        List<Task> running;
+        lock (_change) running = [.. _running.Values.Select(r => r.Task), .. _ended, .. services];
+        await Task.WhenAll(running);
         // Erst wenn alle Geräte abgemeldet sind, ist ihr Stand gespeichert.
         using (var patience = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
         {
@@ -113,7 +113,7 @@ public sealed class BouncerServer
             }
             catch (OperationCanceledException) { } // Eine laufende Übertragung wird nicht abgewartet.
         }
-        foreach (var network in _users.Values.SelectMany(u => u.Networks.Values)) network.Dispose();
+        foreach (var network in Networks) network.Dispose();
     }
 
     private async Task ServeAsync(TcpClient client, CancellationToken ct)
@@ -163,7 +163,7 @@ public sealed class BouncerServer
     /// <summary>Lädt das Zertifikat neu, wenn sich die Datei geändert hat, etwa nach der Verlängerung durch Let's Encrypt.</summary>
     private SslStreamCertificateContext LoadCertificate()
     {
-        lock (_users)
+        lock (_hashing)
         {
             var changed = File.GetLastWriteTimeUtc(_config.Listen.Certificate);
             if (_certificate is not null && changed == _certificateTime) return _certificate;

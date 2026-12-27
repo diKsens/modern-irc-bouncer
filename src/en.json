@@ -105,5 +105,15 @@
   "Passwort-Hash": "password hash",
   "Ident geht nicht: {0}": "Ident does not work: {0}",
   "Ident lauscht auf Port {0}.": "Ident listening on port {0}.",
-  "ident.address oder ident.port ist ungültig.": "ident.address or ident.port is invalid."
+  "ident.address oder ident.port ist ungültig.": "ident.address or ident.port is invalid.",
+  "{0}/{1}: Ein Ersatzserver braucht host und port.": "{0}/{1}: a fallback server needs host and port.",
+  "Verbindet neu.": "Reconnecting.",
+  "Änderungen an listen, dcc, ident oder previews gelten erst nach einem Neustart.": "Changes to listen, dcc, ident or previews apply after a restart.",
+  "Konfiguration neu geladen.": "Configuration reloaded.",
+  "Konfiguration nicht übernommen: {0}": "Configuration not applied: {0}",
+  "Die Anfrage ist zu groß.": "The request is too large.",
+  "Der Bouncer konnte nicht speichern: {0}": "The bouncer could not save: {0}",
+  "Dieses Netz gibt es nicht.": "There is no such network.",
+  "Ein Netz mit diesem Namen gibt es schon.": "A network with this name already exists.",
+  "Ungültiger Channel.": "Invalid channel."
 }

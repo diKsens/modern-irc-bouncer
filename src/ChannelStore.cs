@@ -27,6 +27,14 @@ public sealed class ChannelStore
         lock (_gate) return _entries.TryGetValue(network, out var entry) ? new() { Joined = new(entry.Joined), Parted = [.. entry.Parted] } : new();
     }
 
+    public void Rename(string network, string to)
+    {
+        Entry? entry;
+        lock (_gate)
+            if (!_entries.Remove(network, out entry)) return;
+        Save(to, entry.Joined, entry.Parted);
+    }
+
     public void Save(string network, IReadOnlyDictionary<string, string> joined, IEnumerable<string> parted)
     {
         lock (_gate)

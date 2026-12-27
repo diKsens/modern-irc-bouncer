@@ -34,12 +34,21 @@ public sealed class DccConfig
     public int InboxMb { get; set; } = 1024;
 }
 
+public sealed class ServerAddress
+{
+    public string Host { get; set; } = "";
+    public int Port { get; set; } = 6697;
+    public bool Tls { get; set; } = true;
+}
+
 public sealed class NetworkConfig
 {
     public string Name { get; set; } = "";
     public string Host { get; set; } = "";
     public int Port { get; set; } = 6697;
     public bool Tls { get; set; } = true;
+    /// <summary>Weitere Adressen desselben Netzes, falls die erste nicht erreichbar ist.</summary>
+    public List<ServerAddress> Fallbacks { get; set; } = [];
     public string Nick { get; set; } = "";
     public string RealName { get; set; } = "";
     public string ServerPassword { get; set; } = "";
@@ -146,6 +155,8 @@ public sealed class BouncerConfig
                     throw Wrong(T("{0}/{1}: host, port und nick müssen gesetzt sein.", user.Name, network.Name));
                 if (network.Nick.AsSpan().IndexOfAny(" :\r\n\0") >= 0 || network.Channels.Any(c => c.AsSpan().IndexOfAny(" ,\r\n\0\a") >= 0))
                     throw Wrong(T("{0}/{1}: Nick oder Channel enthält unerlaubte Zeichen.", user.Name, network.Name));
+                if (network.Fallbacks.Any(f => f.Host.Length == 0 || f.Port is < 1 or > 65535))
+                    throw Wrong(T("{0}/{1}: Ein Ersatzserver braucht host und port.", user.Name, network.Name));
                 foreach (var rule in network.Rules)
                 {
                     if (rule.Check() is { } error) throw Wrong($"{user.Name}/{network.Name}, {rule.Name}: {error}");
