@@ -74,7 +74,7 @@ public sealed partial class Network
                 })]),
                 ["autoOp"] = new JsonArray([.. _config.AutoOp.Select(c => (JsonNode)JsonValue.Create(c))]),
                 ["opService"] = _config.OpService, ["opText"] = _config.OpText, ["away"] = _config.Away, ["keepNick"] = _config.KeepNick,
-                ["online"] = _registered, ["server"] = _server.Host.Length > 0 ? $"{_server.Host}:{_server.Port}" : "",
+                ["commands"] = _config.Perform.Count + _config.Rules.Count, ["online"] = _registered, ["server"] = _server.Host.Length > 0 ? $"{_server.Host}:{_server.Port}" : "",
                 ["accept"] = new JsonArray([.. Inbox.Allowed().Select(a => (JsonNode)JsonValue.Create(a))]),
                 ["scripts"] = new JsonArray([.. (Scripts?.Status ?? []).Select(s => (JsonNode)JsonValue.Create(s))]),
                 ["files"] = new JsonArray([.. Inbox.Files().Select(f => (JsonNode)new JsonObject

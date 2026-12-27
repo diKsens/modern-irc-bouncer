@@ -101,6 +101,7 @@ The same works from any IRC client with `/msg *bouncer`, much like ZNC. The comm
 | `setserver`, `addserver`, `delserver` | Server and fallback servers, same port syntax |
 | `join #channel [key]`, `part #channel`, `reconnect` | Channels and connection |
 | `autoop add\|remove #channel` | Get operator status |
+| `unset password\|serverpassword\|account\|realname` | Delete a saved value |
 | `away <text>\|off\|default` | Away while no device is connected |
 | `set nick\|realname\|account\|password\|serverpassword\|opservice\|optext\|keepnick <value>` | Settings of this network |
 

@@ -103,6 +103,8 @@ public sealed partial class BouncerServer
                 break;
             case "removeNetwork":
                 var doomed = Found();
+                // Ohne Netz gibt es keine Anmeldung mehr, also auch kein addnetwork.
+                if (_users[user].Networks.Count == 1) throw new InvalidDataException(T("Das letzte Netz lässt sich nicht entfernen, sonst könntest du dich nicht mehr anmelden. Lege zuerst ein anderes an."));
                 Change(user, networks => networks.Remove(NodeOf(networks, doomed.Name)));
                 break;
             case "reconnect":
@@ -159,6 +161,10 @@ public sealed partial class BouncerServer
                 foreach (var secret in (string[])["accountPassword", "serverPassword"])
                     if (!asked.ContainsKey(secret)) Set(node, secret, null);
                 Set(node, "perform", null);
+                // In Regeln kann ein Passwort fest im Text stehen. Nur die mit dem Platzhalter bleiben.
+                if (Get(node, "rules") is JsonArray rules)
+                    foreach (var rule in rules.OfType<JsonObject>().Where(r => Get(r, "text")?.GetValue<string>().Contains("$passwort") != true).ToList())
+                        rules.Remove(rule);
             }
         }, renames ? () => Move(user, network, name) : null);
 

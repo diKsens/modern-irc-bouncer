@@ -139,6 +139,9 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
                     foreach (var answer in server.Manage(this, network, m[1]) ?? Commands.Run(server, _account, network, fingerprint, m[1]))
                         Send($":{Commands.Target}!bouncer@{Network.ServerName} NOTICE {network.Nick} :{answer}");
                 }
+                // Als NOTICE oder in einer Empfängerliste ginge der Text, etwa ein Passwort, an Fremde.
+                else if (Misaddressed(m))
+                    Send($":{Commands.Target}!bouncer@{Network.ServerName} NOTICE {network.Nick} :{T("Nicht gesendet: An {0} geht nur /msg allein, ohne weitere Empfänger.", Commands.Target)}");
                 else if (m.Command == "CAP") OnCapability(m, network.Nick);
                 else if (m.Command is not ("PASS" or "USER" or "AUTHENTICATE")) network.FromClient(this, m, line);
             }
@@ -312,5 +315,14 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
         {
             _closed.Cancel();
         }
+    }
+
+    private static bool Misaddressed(IrcMessage m)
+    {
+        if (m.Command is not ("PRIVMSG" or "NOTICE" or "TAGMSG" or "SQUERY" or "CPRIVMSG" or "CNOTICE")) return false;
+        var targets = m[0].Split(',');
+        static bool Own(string target) => target.Equals(Commands.Target, StringComparison.OrdinalIgnoreCase) || target.Equals(Bouncer.Network.Module, StringComparison.OrdinalIgnoreCase);
+        // Allein per PRIVMSG wurde schon oben behandelt oder geht an das eigene Modul.
+        return targets.Any(Own) && !(targets.Length == 1 && m.Command == "PRIVMSG" && targets[0].Equals(Bouncer.Network.Module, StringComparison.OrdinalIgnoreCase));
     }
 }
