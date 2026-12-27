@@ -36,6 +36,7 @@ public sealed partial class Network
         _locked.Clear();
         _split.Clear();
         ResetServices();
+        _expected.Clear();
     }
 
     private void Post(string line) => _queue?.Writer.TryWrite(line);

@@ -97,6 +97,7 @@ public sealed partial class Network : IDisposable
             // Skripte sollen nie auf Altes reagieren.
             if (_registered && !client.IsScript && !client.Has("draft/chathistory")) Replay(client);
             _clients.Add(client);
+            if (_upstream.Contains(Caps.Redaction)) OfferRedaction(client);
             UpdateAway();
         }
     }
@@ -201,6 +202,12 @@ public sealed partial class Network : IDisposable
 
             // Die anderen Geräte sollen sehen, was dieses geschrieben hat, es selbst nur mit echo-message.
             if (!isChat) return;
+            // Schickt das Netz die Zeile selbst zurück, kommt sie von dort, mit ihrer Kennung.
+            if (_upstream.Contains("echo-message"))
+            {
+                foreach (var target in m[0].Split(',', StringSplitOptions.RemoveEmptyEntries)) Expect(client, target, m);
+                return;
+            }
             foreach (var target in m[0].Split(',', StringSplitOptions.RemoveEmptyEntries))
             {
                 var echo = m.Command == "TAGMSG" ? $":{Self} TAGMSG {target}" : $":{Self} {m.Command} {target} :{m[1]}";
@@ -379,11 +386,17 @@ public sealed partial class Network : IDisposable
                 lock (_gate)
                 {
                     if (OnCareReply(m)) continue;
+                    if (_upstream.Contains("echo-message") && m.Command is "PRIVMSG" or "NOTICE" or "TAGMSG" && m.IsFromUser && IsMe(m.Nick))
+                    {
+                        OnEcho(m, line);
+                        continue;
+                    }
                     // Wird der eigene Nick frei, gleich zugreifen.
                     var freed = _config.KeepNick && _registered && m.Command is "QUIT" or "NICK" && m.IsFromUser && !IsMe(m.Nick)
                         && _features.Same(m.Nick!, _desiredNick) && !IsMe(_desiredNick);
                     var regained = _registered && m.Command == "NICK" && IsMe(m.Nick) && !IsMe(_desiredNick) && _features.Same(m[0], _desiredNick);
                     var stored = Track(m, line);
+                    if (m.Command == "REDACT" && m.Parameters.Count >= 2) Retract(m);
                     Guard(m);
                     WatchServices(m, regained);
                     if (freed) Post($"NICK {_desiredNick}");
@@ -435,7 +448,13 @@ public sealed partial class Network : IDisposable
                 else if (verb == "LS") await send("CAP END");
                 break;
             case "ACK":
-                lock (_gate) _upstream.UnionWith(names);
+                lock (_gate)
+                {
+                    _upstream.UnionWith(names);
+                    // Geräte, die schon warten, erfahren es jetzt.
+                    if (names.Contains(Caps.Redaction))
+                        foreach (var client in _clients) OfferRedaction(client);
+                }
                 if (names.Contains("sasl") && _config.AccountPassword.Length > 0) await send("AUTHENTICATE PLAIN");
                 else if (!_registered) await send("CAP END");
                 break;

@@ -5,19 +5,22 @@ namespace IrcClient.Bouncer;
 /// <summary>Die IRCv3-Fähigkeiten: was der Bouncer beim Netz anfordert und was er den Geräten anbietet.</summary>
 internal static class Caps
 {
-    /// <summary>
-    /// Vom Netz. Ohne echo-message, denn ohne Zuordnung wüsste der Bouncer nicht, welches Gerät eine Zeile geschrieben hat.
-    /// </summary>
+    public const string Redaction = "draft/message-redaction";
+
+    /// <summary>Vom Netz. echo-message bringt die Kennung eigener Nachrichten, ohne die man sie nicht zurückziehen oder darauf reagieren kann.</summary>
     public static readonly string[] Upstream =
     [
         "message-tags", "server-time", "account-notify", "account-tag", "away-notify", "extended-join", "multi-prefix",
-        "userhost-in-names", "chghost", "setname", "invite-notify", "standard-replies", "cap-notify",
+        "userhost-in-names", "chghost", "setname", "invite-notify", "standard-replies", "cap-notify", "echo-message", Redaction,
     ];
 
-    /// <summary>Für die Geräte. Was das Netz nicht kann, bleibt einfach aus.</summary>
+    /// <summary>
+    /// Für die Geräte. Was das Netz nicht kann, bleibt einfach aus. Zurückziehen wird erst nach der Anmeldung angeboten,
+    /// wenn feststeht, dass das Netz es kann, sonst stünde ein Knopf da, der nichts tut.
+    /// </summary>
     public static readonly string[] Offered =
     [
-        .. Upstream, "sasl", "batch", "echo-message", "draft/chathistory", "draft/read-marker",
+        .. Upstream.Where(c => c != Redaction), "sasl", "batch", "draft/chathistory", "draft/read-marker",
     ];
 
     /// <summary>Mehr brauchen die Skripte nicht, und Verlauf zum Nachladen sollen sie nicht bekommen.</summary>
@@ -47,6 +50,7 @@ internal static class Caps
         switch (m.Command)
         {
             case "JOIN" when m.Parameters.Count > 1 && !client.Has("extended-join"): return $":{m.Prefix} JOIN {m[0]}";
+            case "REDACT" when !client.Has(Redaction):
             case "ACCOUNT" when !client.Has("account-notify"):
             case "AWAY" when !client.Has("away-notify"):
             case "CHGHOST" when !client.Has("chghost"):

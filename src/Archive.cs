@@ -87,6 +87,13 @@ public sealed partial class Archive : IDisposable
         return id;
     }
 
+    public void Remove(string target, string msgid)
+    {
+        if (Find(target, msgid) is var (_, id)) Execute("DELETE FROM messages WHERE id = $0", id);
+        // Auch wenn die Nachricht nur kurz zum Nachliefern liegt.
+        Execute("DELETE FROM messages WHERE key = $0 AND msgid = $1", target.ToLowerInvariant(), msgid);
+    }
+
     public long? MarkOf(string target) => Scalar("SELECT time FROM marks WHERE key = $0", target.ToLowerInvariant()) as long?;
 
     // ---- Für chathistory ----
