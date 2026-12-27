@@ -54,9 +54,55 @@ if (args is ["pair", var configFile, var user])
     }
 }
 
+if (args is ["adduser", var userConfig, var newUser, var networkName, var serverName, var nickName])
+{
+    return Manage(userConfig, () =>
+    {
+        var password = "";
+        if (!Admin.HasUser(userConfig, newUser))
+        {
+            if (!Console.IsInputRedirected) Console.Error.WriteLine(T("Leer lassen, wenn sich der Nutzer nur mit Zertifikat anmelden soll."));
+            password = ReadPassword();
+            if (password.Length is > 0 and < 8) throw new InvalidDataException(T("Das Passwort braucht mindestens 8 Zeichen."));
+        }
+        var isNew = Admin.AddUser(userConfig, newUser, networkName, serverName, nickName, password);
+        Console.WriteLine(isNew ? T("Nutzer {0} angelegt.", newUser) : T("Netz {0} bei {1} ergänzt.", networkName, newUser));
+        Console.WriteLine(T("Die alte Datei liegt als {0}.bak. Starte den Bouncer neu, damit die Änderung gilt.", Path.GetFileName(userConfig)));
+    });
+}
+
+if (args is ["cert", var certConfig, var certUser, .. var rest] && rest.Length <= 1)
+{
+    return Manage(certConfig, () =>
+    {
+        var (device, pem, fingerprint) = Admin.CreateCertificate(certConfig, certUser, rest.FirstOrDefault());
+        Console.WriteLine(T("Zertifikat für {0}: {1}", certUser, pem));
+        Console.WriteLine(T("Gerät {0}, Fingerabdruck {1}. Es gilt sofort.", device, fingerprint));
+        Console.WriteLine(T("Die Datei enthält den geheimen Schlüssel: im Client importieren, dann hier löschen."));
+    });
+}
+
+if (args is ["trust", var trustConfig, var trustUser, var shown, .. var label] && label.Length <= 1)
+{
+    return Manage(trustConfig, () =>
+    {
+        var (device, fingerprint) = Admin.Trust(trustConfig, trustUser, shown, label.FirstOrDefault());
+        Console.WriteLine(T("Gerät {0}, Fingerabdruck {1}. Es gilt sofort.", device, fingerprint));
+    });
+}
+
 if (args.Length > 1 || args is [['-', ..]])
 {
-    Console.WriteLine(T("Aufruf: modern-irc-bouncer [bouncer.json], modern-irc-bouncer hash, fingerprint zertifikat.pem oder pair bouncer.json nutzer"));
+    Console.WriteLine($"""
+        modern-irc-bouncer [bouncer.json]
+          adduser bouncer.json user network server[:port] nick   {T("Nutzer anlegen oder ein Netz ergänzen")}
+          cert bouncer.json user [file.pem]                      {T("Client-Zertifikat erzeugen und hinterlegen")}
+          trust bouncer.json user fingerprint|file.pem [name]    {T("Vorhandenes Zertifikat hinterlegen")}
+          pair bouncer.json user                                 {T("Code zum Koppeln")}
+          hash                                                   {T("Passwort-Hash")}
+          fingerprint certificate.pem
+        """);
+
     return 1;
 }
 
@@ -84,6 +130,21 @@ using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Stop);
 using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Stop);
 await server.RunAsync(stop.Token);
 return 0;
+
+static int Manage(string config, Action action)
+{
+    try
+    {
+        action();
+        return 0;
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or InvalidOperationException
+        or System.Security.Cryptography.CryptographicException)
+    {
+        Console.Error.WriteLine($"{config}: {ex.Message}");
+        return 1;
+    }
+}
 
 static string ReadPassword()
 {

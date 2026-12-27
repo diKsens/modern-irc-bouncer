@@ -47,6 +47,17 @@ Im Client pro Netz einen Servereintrag mit der Adresse des Bouncers und TLS anle
 
 Aus einem verbundenen Client: `/msg *bouncer pair` (neuer Code), `devices` (Liste), `revoke <name>` (verlorenes Gerät sperren).
 
+## Nutzer und Zertifikate auf dem Server
+
+```
+docker compose run --rm bouncer adduser /data/bouncer.json anna libera irc.libera.chat anna
+docker compose run --rm bouncer cert /data/bouncer.json anna
+```
+
+`adduser` legt den Nutzer an (oder gibt ihm ein weiteres Netz) und fragt nach einem Passwort, das leer bleiben darf. `bouncer.json` wird dabei neu geschrieben, die alte Datei mit ihren Kommentaren bleibt als `bouncer.json.bak`. Danach den Bouncer neu starten.
+
+`cert` erzeugt `data/client-certs/anna.pem` mit Zertifikat und Schlüssel und hinterlegt es sofort. Kopiere die Datei auf deinen Rechner und importiere sie in Modern IRC Client im Verbindungsdialog mit „Zertifikat importieren“, dazu als Benutzerkonto `anna/libera` und SASL an. Lösche die Datei danach auf dem Server. Ein vorhandenes Zertifikat trägst du mit `trust /data/bouncer.json anna <Fingerabdruck>` ein, gesperrt wird jedes mit `/msg *bouncer revoke <name>`.
+
 ## Client-Zertifikat von Hand
 
 ```sh

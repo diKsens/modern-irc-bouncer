@@ -39,6 +39,28 @@ public sealed class DeviceStore(string folder)
         return $"{code[..5]}-{code[5..]}";
     }
 
+    /// <summary>Merkt sich ein Zertifikat, das auf dem Server eingetragen wurde.</summary>
+    /// <returns>Der Name des Geräts oder null, wenn schon zu viele hinterlegt sind.</returns>
+    public string? Add(string user, string fingerprint, string name)
+    {
+        lock (_gate)
+        {
+            var all = LoadDevices();
+            var devices = all.TryGetValue(user, out var known) ? known : all[user] = [];
+            // Kommt dasselbe Zertifikat noch einmal, ersetzt das den alten Eintrag.
+            devices.RemoveAll(d => d.Fingerprint == fingerprint);
+            if (devices.Count >= MaxDevices) return null;
+
+            var clean = string.Concat(name.Where(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.').Take(30));
+            if (clean.Length == 0) clean = "device";
+            var unique = clean;
+            for (var i = 2; devices.Any(d => d.Name.Equals(unique, StringComparison.OrdinalIgnoreCase)); i++) unique = $"{clean}-{i}";
+            devices.Add(new(unique, fingerprint, DateTimeOffset.UtcNow));
+            Write(_devices, all);
+            return unique;
+        }
+    }
+
     /// <summary>Löst den Code ein und merkt sich das Gerät.</summary>
     /// <returns>Der Nutzer, zu dem der Code gehört, sonst null.</returns>
     public string? Pair(string code, string fingerprint, string name)
@@ -51,19 +73,7 @@ public sealed class DeviceStore(string folder)
             codes.Remove(found);
             Write(_codes, codes);
 
-            var all = LoadDevices();
-            var devices = all.TryGetValue(found.User, out var known) ? known : all[found.User] = [];
-            // Koppelt sich dasselbe Gerät noch einmal, ersetzt das den alten Eintrag.
-            devices.RemoveAll(d => d.Fingerprint == fingerprint);
-            if (devices.Count >= MaxDevices) return null;
-
-            var clean = string.Concat(name.Where(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.').Take(30));
-            if (clean.Length == 0) clean = "device";
-            var unique = clean;
-            for (var i = 2; devices.Any(d => d.Name.Equals(unique, StringComparison.OrdinalIgnoreCase)); i++) unique = $"{clean}-{i}";
-            devices.Add(new(unique, fingerprint, DateTimeOffset.UtcNow));
-            Write(_devices, all);
-            return found.User;
+            return Add(found.User, fingerprint, name) is null ? null : found.User;
         }
     }
 

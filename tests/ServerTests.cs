@@ -178,6 +178,37 @@ public sealed class ServerTests : IAsyncLifetime
         Assert.EndsWith("END 1 0", await device.Until("*modernirc!"));
     }
 
+    [Fact]
+    public async Task A_certificate_made_on_the_server_logs_in_right_away()
+    {
+        if (Upstream is null) return;
+        var nick = "k" + Random.Shared.Next(10000, 99999);
+        Start(new[] { new { name = "anna", networks = new[] { Network(nick) } } }, tls: true);
+        var config = Path.Combine(_folder, "bouncer.json");
+        File.WriteAllText(config, $$"""
+            // Kommentar
+            { "listen": { "port": 6697, "certificate": "{{_folder}}/cert.pem", "key": "{{_folder}}/key.pem" },
+              "users": [ { "name": "anna", "networks": [] } ] }
+            """.Replace("\\", "/"));
+
+        Assert.True(Admin.AddUser(config, "bert", "libera", "irc.libera.chat", "bert", "geheim123"));
+        Assert.False(Admin.AddUser(config, "Bert", "oftc", "irc.oftc.net:6667", "bert", ""));
+        Assert.Throws<InvalidDataException>(() => Admin.AddUser(config, "bert", "libera", "irc.libera.chat", "bert", ""));
+        var parsed = BouncerConfig.Parse(File.ReadAllText(config));
+        Assert.Equal(["libera", "oftc"], parsed.Users[1].Networks.Select(n => n.Name));
+        Assert.False(parsed.Users[1].Networks[1].Tls);
+
+        var (_, file, fingerprint) = Admin.CreateCertificate(config, "anna", null);
+        Assert.Equal(fingerprint, IrcClient.Core.ClientCertificate.Fingerprint(file));
+        Assert.Equal(fingerprint, Admin.Trust(config, "bert", file, "laptop").Fingerprint);
+        Admin.CreateCertificate(config, "anna", Path.Combine(_folder, "zweites.pem"));
+
+        using var certificate = IrcClient.Core.ClientCertificate.Load(Path.Combine(_folder, "zweites.pem"));
+        var device = await Connect(certificate, tls: true);
+        await device.Send("PASS :anna/test", "NICK egal", "USER egal 0 * :egal");
+        await device.Until(" 001 ");
+    }
+
     private static object Network(string nick, params string[] channels)
     {
         var (host, port) = (Upstream!.Split(':')[0], int.Parse(Upstream.Split(':')[1]));
