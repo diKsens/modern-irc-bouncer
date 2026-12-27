@@ -102,5 +102,8 @@
   "Client-Zertifikat erzeugen und hinterlegen": "create and register a client certificate",
   "Vorhandenes Zertifikat hinterlegen": "register an existing certificate",
   "Code zum Koppeln": "pairing code",
-  "Passwort-Hash": "password hash"
+  "Passwort-Hash": "password hash",
+  "Ident geht nicht: {0}": "Ident does not work: {0}",
+  "Ident lauscht auf Port {0}.": "Ident listening on port {0}.",
+  "ident.address oder ident.port ist ungültig.": "ident.address or ident.port is invalid."
 }

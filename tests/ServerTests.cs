@@ -209,6 +209,39 @@ public sealed class ServerTests : IAsyncLifetime
         await device.Until(" 001 ");
     }
 
+    [Fact]
+    public async Task Ident_names_the_user_only_to_the_server_of_the_connection()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var network = new { name = "test", host = "127.0.0.1", port, tls = false, nick = "Dik_", channels = Array.Empty<string>() };
+        var config = BouncerConfig.Parse(JsonSerializer.Serialize(new { listen = new { address = "127.0.0.1", port = 1 }, ident = new { address = "127.0.0.1", port = 0 },
+            users = new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { network } } } }));
+        config.Listen.Port = 0;
+        _server = new BouncerServer(config, _folder);
+        _server.Start();
+        _running = _server.RunAsync(_stop.Token);
+
+        using var tcp = await listener.AcceptTcpClientAsync(_stop.Token);
+        var local = ((IPEndPoint)tcp.Client.RemoteEndPoint!).Port;
+        async Task<string> Ask(string query)
+        {
+            while (_server.Ident.Port == 0) await Task.Delay(50, _stop.Token);
+            var peer = await Plain($"127.0.0.1:{_server.Ident.Port}");
+            await peer.Send(query);
+            return await peer.Line();
+        }
+
+        Assert.Equal($"{local}, {port} : USERID : UNIX : dik", await Ask($"{local}, {port}"));
+        // Ein durch NAT veränderter Port findet die einzige Verbindung dorthin trotzdem.
+        Assert.EndsWith("USERID : UNIX : dik", await Ask($"1, {port}"));
+        Assert.EndsWith("ERROR : NO-USER", await Ask($"{local}, 1"));
+        Assert.Equal("", await Ask("unsinn"));
+        Assert.Null(_server.Ident.Reply(IPAddress.Parse("192.0.2.1"), "x"));
+        Assert.EndsWith("NO-USER", _server.Ident.Reply(IPAddress.Parse("192.0.2.1"), $"{local}, {port}")!);
+    }
+
     private static object Network(string nick, params string[] channels)
     {
         var (host, port) = (Upstream!.Split(':')[0], int.Parse(Upstream.Split(':')[1]));

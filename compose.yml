@@ -6,6 +6,8 @@ services:
       - "6697:6697"
       # Ports für das DCC-Relais, wie "dcc" in bouncer.json.
       - "50000-50009:50000-50009"
+      # Ident, wie "ident" in bouncer.json. Nur freigeben, wenn auf dem Server kein anderer Ident-Dienst läuft.
+      # - "113:113"
     # Hier liegen bouncer.json, Zertifikat und die gemerkten Channels. Der Ordner muss dem Nutzer 1654 gehören.
     volumes:
       - ./data:/data

@@ -31,6 +31,7 @@ public sealed class BouncerServer
         _dataFolder = dataFolder;
         Devices = new DeviceStore(dataFolder);
         Relay = new Relay(config.Dcc) { OffersTunnel = config.UsesTls && config.Previews };
+        Ident = new IdentServer(config.Ident);
         var store = new ChannelStore(Path.Combine(dataFolder, "channels.json"));
         foreach (var user in config.Users)
         {
@@ -39,6 +40,7 @@ public sealed class BouncerServer
             foreach (var network in networks.Values)
             {
                 var folder = Path.Combine(dataFolder, "scripts", user.Name.ToLowerInvariant(), network.Name.ToLowerInvariant());
+                network.Ident = Ident;
                 network.Scripts = new ScriptRunner(this, network, folder, $"{user.Name}/{network.Name}".ToLowerInvariant());
             }
         }
@@ -52,6 +54,8 @@ public sealed class BouncerServer
     public DeviceStore Devices { get; }
 
     public Relay Relay { get; }
+
+    public IdentServer Ident { get; }
 
     /// <summary>Je Nutzer ein Speicher, den sich seine Netze teilen.</summary>
     private readonly Dictionary<string, SyncStore> _syncs = [];
@@ -87,7 +91,7 @@ public sealed class BouncerServer
 
     public async Task RunAsync(CancellationToken ct)
     {
-        var networks = _users.Values.SelectMany(u => u.Networks.Values).SelectMany(n => new[] { n.RunAsync(ct), n.Scripts!.RunAsync(ct) }).ToList();
+        var networks = _users.Values.SelectMany(u => u.Networks.Values).SelectMany(n => new[] { n.RunAsync(ct), n.Scripts!.RunAsync(ct) }).Append(Ident.RunAsync(ct)).ToList();
         try
         {
             while (true)
