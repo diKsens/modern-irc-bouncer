@@ -47,6 +47,17 @@ Add one server entry per network in your client, pointing at the bouncer, with T
 
 From a connected client: `/msg *bouncer pair` (new code), `devices` (list), `revoke <name>` (lock out a lost device).
 
+## Users and certificates on the server
+
+```
+docker compose run --rm bouncer adduser /data/bouncer.json anna libera irc.libera.chat anna
+docker compose run --rm bouncer cert /data/bouncer.json anna
+```
+
+`adduser` creates the user (or adds another network) and asks for a password, which may stay empty. It rewrites `bouncer.json`; the old file with its comments is kept as `bouncer.json.bak`. Restart the bouncer afterwards.
+
+`cert` creates `data/client-certs/anna.pem` with certificate and key and registers it right away. Copy the file to your computer and import it in Modern IRC Client in the connection dialog with “Import certificate”, with `anna/libera` as account and SASL on. Then delete the file on the server. Register an existing certificate with `trust /data/bouncer.json anna <fingerprint>`; revoke any of them with `/msg *bouncer revoke <name>`.
+
 ## Client certificate by hand
 
 ```sh
