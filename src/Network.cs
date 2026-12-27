@@ -54,8 +54,9 @@ public sealed partial class Network : IDisposable
         _sync = sync;
         _user = user;
         _relay = relay;
-        Inbox = new FileInbox(Path.Combine(dataFolder, "files", $"{user}_{config.Name}".ToLowerInvariant()));
-        _archive = new Archive(Path.Combine(dataFolder, "archive", $"{user}_{config.Name}.db".ToLowerInvariant()));
+        var folder = Storage.Folder(dataFolder, user, config.Name);
+        Inbox = new FileInbox(Path.Combine(folder, "files"));
+        _archive = new Archive(Path.Combine(folder, "archive.db"));
         _config = config;
         _store = store;
         _id = $"{user}/{config.Name}".ToLowerInvariant();

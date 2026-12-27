@@ -9,7 +9,6 @@
   "{0}: certificates erwartet SHA-256-Fingerabdrücke mit 64 Hex-Zeichen.": "{0}: certificates expects SHA-256 fingerprints of 64 hex characters.",
   "{0}/{1}: host, port und nick müssen gesetzt sein.": "{0}/{1}: host, port and nick are required.",
   "{0}/{1}: Nick oder Channel enthält unerlaubte Zeichen.": "{0}/{1}: nick or channel contains characters that are not allowed.",
-  "Der Name \"{0}\" ist leer, doppelt oder enthält / : @ oder Leerzeichen.": "The name \"{0}\" is empty, used twice or contains / : @ or a space.",
   "Die Channels ließen sich nicht speichern: {0}": "Could not save the channels: {0}",
   "Willkommen beim Bouncer": "Welcome to the bouncer",
   "Der Bouncer ist gerade nicht mit {0} verbunden und versucht es weiter.": "The bouncer is not connected to {0} right now and keeps trying.",
@@ -140,5 +139,9 @@
   "Einstellungen dieses Netzes": "settings of this network",
   "Ungültiger Port.": "Invalid port.",
   "{0}: {1}, verbunden": "{0}: {1}, connected",
-  "{0}: {1}, nicht verbunden": "{0}: {1}, not connected"
+  "{0}: {1}, nicht verbunden": "{0}: {1}, not connected",
+  "Der Name \"{0}\" geht nicht: leer, doppelt, länger als 64 Zeichen, mit Punkt am Ende oder mit / : @ Rückstrich * ? < > | oder Leerzeichen.": "The name \"{0}\" is not possible: empty, used twice, longer than 64 characters, ending with a dot, or containing / : @ backslash * ? < > | or spaces.",
+  "{0}/{1}: Die alten Daten \"{2}\" passen zu mehreren Nutzern und bleiben liegen. Bitte von Hand zuordnen.": "{0}/{1}: The old data \"{2}\" matches several users and stays where it is. Please assign it by hand.",
+  "Unter diesem Namen liegen noch Daten eines früheren Netzes. Nimm einen anderen Namen.": "There is still data of an earlier network under this name. Choose another name.",
+  "{0} darf nicht leer (null) sein.": "{0} must not be empty (null)."
 }

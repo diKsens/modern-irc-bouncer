@@ -144,12 +144,16 @@ public sealed partial class Network
 
     private async void Later(int minutes, string channel, string undo, Action? first = null)
     {
-        try { await Task.Delay(TimeSpan.FromMinutes(minutes), _connected); }
-        catch (OperationCanceledException) { return; }
-        lock (_gate)
+        try
         {
-            first?.Invoke();
-            if (Find(channel) is { } room && IsOperator(room)) Post(undo);
+            await Task.Delay(TimeSpan.FromMinutes(minutes), _connected);
+            lock (_gate)
+            {
+                first?.Invoke();
+                if (Find(channel) is { } room && IsOperator(room)) Post(undo);
+            }
         }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Log.Write(ex.ToString()); } // In async void beendete er sonst den ganzen Bouncer.
     }
 }
