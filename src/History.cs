@@ -27,7 +27,7 @@ public sealed partial class Network
     }
 
     /// <summary>Läuft unter <see cref="_gate"/>.</summary>
-    private void Store(string target, string nick, string command, string text)
+    private void Store(string target, string nick, string command, string text, string host = "")
     {
         var kind = command == "NOTICE" ? "notice" : "msg";
         if (text.StartsWith('\u0001'))
@@ -37,7 +37,7 @@ public sealed partial class Network
             (kind, text) = ("action", text["\u0001ACTION ".Length..].TrimEnd('\u0001'));
         }
         if (text.Length == 0 || (!_features.IsChannel(target) && IsSecretPartner(target))) return;
-        Try(archive => archive.Add(target, nick, kind, text));
+        Try(archive => archive.Add(target, nick, host, kind, text));
     }
 
     /// <summary>Ein volles oder kaputtes Archiv darf den Chat nicht aufhalten.</summary>
@@ -65,7 +65,8 @@ public sealed partial class Network
             var time = DateTimeOffset.FromUnixTimeMilliseconds(m.Time);
             var text = client.HasServerTime ? m.Text : $"[{time.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)}] {m.Text}";
             if (m.Kind == "action") text = $"\u0001ACTION {text}\u0001";
-            var from = IsMe(m.Nick) ? Self : $"{m.Nick}!{m.Nick}@{ServerName}";
+            // Mit der echten Adresse, an ihr erkennt der Client z. B. die Gegenseite bei DCC.
+            var from = IsMe(m.Nick) ? Self : $"{m.Nick}!{(m.Host.Length > 0 ? m.Host : $"{m.Nick}@{ServerName}")}";
             // Private Nachrichten anderer gehen an mich, meine eigenen an das Gegenüber.
             var target = isChannel || IsMe(m.Nick) ? m.Target : Nick;
             client.Send($":{from} {(m.Kind == "notice" ? "NOTICE" : "PRIVMSG")} {target} :{text}", time);
@@ -80,6 +81,16 @@ public sealed partial class Network
     {
         var words = command.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var verb = words.FirstOrDefault() ?? "";
+        if (verb == "RELAY")
+        {
+            OnRelayCommand(client, command);
+            return;
+        }
+        if (verb == "HELLO" && words.Length == 2 && words[1] == "2" && _relay.IsEnabled)
+        {
+            client.UsesRelay = true;
+            Reply(client, "RELAY ON");
+        }
         if (_archive is null) client.Notice(Nick, T("Es gibt kein Archiv."));
 
         Try(archive =>

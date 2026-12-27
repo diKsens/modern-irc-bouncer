@@ -34,6 +34,8 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
     public string DeviceId { get; private set; } = "";
     /// <summary>Ob das Gerät alles Verpasste bekommen hat.</summary>
     public bool CaughtUp { get; set; }
+    /// <summary>Ob das Gerät DCC über das Relais abwickelt.</summary>
+    public bool UsesRelay { get; set; }
 
     public void Close() => _closed.Cancel();
 
@@ -65,6 +67,12 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
                 else if (m.Command == "PONG") continue;
                 else if (network is null)
                 {
+                    if (m.Command == "RELAY")
+                    {
+                        // Ab hier gehört die Leitung der Weiterleitung. Gelesen wird von hier nicht mehr.
+                        await server.RelayAsync(remote, m[0], stream);
+                        break;
+                    }
                     if (m.Command == "PAIR")
                     {
                         OnPair(m);

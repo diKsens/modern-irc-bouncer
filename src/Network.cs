@@ -31,6 +31,8 @@ public sealed partial class Network : IDisposable
     private readonly NetworkConfig _config;
     private readonly ChannelStore _store;
     private readonly string _id;
+    private readonly string _user;
+    private readonly Relay _relay;
     private readonly List<ClientConnection> _clients = [];
     private readonly Dictionary<string, Room> _rooms = [];
     private readonly Dictionary<string, string> _wanted = [];
@@ -43,8 +45,10 @@ public sealed partial class Network : IDisposable
     private bool _registered;
     private int _nickAttempts;
 
-    public Network(string user, NetworkConfig config, ChannelStore store, string dataFolder)
+    public Network(string user, NetworkConfig config, ChannelStore store, string dataFolder, Relay relay)
     {
+        _user = user;
+        _relay = relay;
         _archive = new Archive(Path.Combine(dataFolder, "archive", $"{user}_{config.Name}.db".ToLowerInvariant()));
         _config = config;
         _store = store;
@@ -160,10 +164,10 @@ public sealed partial class Network : IDisposable
         }
     }
 
-    private void Broadcast(string line, ClientConnection? except = null)
+    private void Broadcast(string line, ClientConnection? except = null, bool skipRelayClients = false)
     {
         foreach (var client in _clients)
-            if (client != except) client.Send(line);
+            if (client != except && !(skipRelayClients && client.UsesRelay)) client.Send(line);
     }
 
     private void Notice(string text)
@@ -275,7 +279,10 @@ public sealed partial class Network : IDisposable
                 {
                     Track(m);
                     if (m.Command == "001") welcomed = true;
-                    Broadcast(line.StartsWith('@') ? line[(line.IndexOf(' ') + 1)..] : line);
+                    var handled = m.Command == "PRIVMSG" && m.IsFromUser && IsMe(m[0]) && m[1].StartsWith("\u0001DCC ", StringComparison.Ordinal)
+                        && OnPeerDcc(m.Nick!, m[1][5..].TrimEnd('\u0001'));
+                    // Geräte mit Relais bekommen das Angebot als eigene Nachricht, die anderen unverändert.
+                    Broadcast(line.StartsWith('@') ? line[(line.IndexOf(' ') + 1)..] : line, skipRelayClients: handled);
                 }
                 if (welcomed)
                 {
@@ -364,8 +371,9 @@ public sealed partial class Network : IDisposable
         {
             case "PRIVMSG" or "NOTICE" when m.IsFromUser && !IsMe(m.Nick):
                 // Gespeichert wird unter dem Channel oder, privat, unter dem Gegenüber.
-                if (_features.IsChannel(m[0])) Store(m[0], m.Nick!, m.Command, m[1]);
-                else if (IsMe(m[0])) Store(m.Nick!, m.Nick!, m.Command, m[1]);
+                var host = m.Prefix![(m.Prefix!.IndexOf('!') + 1)..];
+                if (_features.IsChannel(m[0])) Store(m[0], m.Nick!, m.Command, m[1], host);
+                else if (IsMe(m[0])) Store(m.Nick!, m.Nick!, m.Command, m[1], host);
                 break;
             case "001" or "002" or "003" or "004" or "005":
                 if (m.Command == "001")

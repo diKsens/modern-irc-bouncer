@@ -4,6 +4,8 @@ services:
     restart: unless-stopped
     ports:
       - "6697:6697"
+      # Ports für das DCC-Relais, wie "dcc" in bouncer.json.
+      - "50000-50009:50000-50009"
     # Hier liegen bouncer.json, Zertifikat und die gemerkten Channels. Der Ordner muss dem Nutzer 1654 gehören.
     volumes:
       - ./data:/data

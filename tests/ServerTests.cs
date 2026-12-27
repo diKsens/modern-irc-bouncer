@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -28,7 +29,7 @@ public sealed class ServerTests : IAsyncLifetime
         Directory.Delete(_folder, true);
     }
 
-    private void Start(object users, bool tls)
+    private void Start(object users, bool tls, object? dcc = null)
     {
         var listen = new Dictionary<string, object> { ["address"] = "127.0.0.1", ["port"] = 1 };
         if (tls)
@@ -41,9 +42,10 @@ public sealed class ServerTests : IAsyncLifetime
             listen["certificate"] = Path.Combine(_folder, "cert.pem");
             listen["key"] = Path.Combine(_folder, "key.pem");
         }
-        var config = BouncerConfig.Parse(JsonSerializer.Serialize(new { listen, users }));
+        var config = BouncerConfig.Parse(JsonSerializer.Serialize(new { listen, users, dcc = dcc ?? new { address = "" } }));
         config.Listen.Port = 0;
         _server = new BouncerServer(config, _folder);
+        _server.Relay.AllowPrivatePeers = true;
         _server.Start();
         _running = _server.RunAsync(_stop.Token);
     }
@@ -245,6 +247,92 @@ public sealed class ServerTests : IAsyncLifetime
         await after.Until(" 464 ");
     }
 
+    [Fact]
+    public async Task Relays_files_in_both_directions()
+    {
+        if (Upstream is null) return;
+        var nick = "b" + Random.Shared.Next(10000, 99999);
+        var friend = nick + "f";
+        var hash = Passwords.Hash("geheim123");
+        Start(new[] { new { name = "anna", passwordHash = hash, networks = new[] { Network(nick) } } }, tls: true,
+            dcc: new { address = "127.0.0.1", firstPort = 50100, lastPort = 50105 });
+
+        var device = await Connect(tls: true);
+        await device.Send("PASS :anna/test:geheim123", "NICK a", "USER a 0 * :a");
+        await device.Until(" 001 ");
+        await device.Send("PRIVMSG *modernirc :HELLO 2");
+        await device.Until("RELAY ON");
+
+        // Die Gegenseite ist ein gewöhnlicher Client direkt am IRC-Server.
+        var peer = await Plain(Upstream);
+        await peer.Send($"NICK {friend}", "USER f 0 * :f");
+        await peer.Until(" 001 ");
+        await Task.Delay(500);
+
+        // Empfangen: Die Gegenseite bietet an und lauscht selbst.
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        await peer.Send($"PRIVMSG {nick} :\u0001DCC SEND \"a b.txt\" 2130706433 {port} 5\u0001");
+        var offer = await device.Until("RELAY OFFER");
+        Assert.EndsWith($"{friend} SEND 5 a b.txt", offer);
+        var id = offer.Split("RELAY OFFER ")[1].Split(' ')[0];
+        await device.Send($"PRIVMSG *modernirc :RELAY ACCEPT {id} 0");
+        var token = (await device.Until("RELAY GO A")).Split(' ')[^1];
+
+        var download = await Connect(tls: true);
+        await download.Send($"RELAY {token}");
+        using (var sender = await listener.AcceptTcpClientAsync(_stop.Token))
+        {
+            await sender.GetStream().WriteAsync("hallo"u8.ToArray(), _stop.Token);
+            Assert.StartsWith("OK 0 ", await download.Line());
+            Assert.Equal("hallo", await download.Bytes(5));
+            await download.Raw([0, 0, 0, 5]);
+            var ack = new byte[4];
+            await sender.GetStream().ReadExactlyAsync(ack, _stop.Token);
+            Assert.Equal(5, ack[3]);
+        }
+
+        // Senden: Der Bouncer bietet an, die Gegenseite verbindet sich zu ihm.
+        await device.Send($"PRIVMSG *modernirc :RELAY SEND 1 {friend} 5 c.txt");
+        token = (await device.Until("RELAY GO S")).Split(' ')[^1];
+        var made = (await peer.Until("DCC SEND")).TrimEnd('\u0001').Split(' ');
+        var upload = await Connect(tls: true);
+        await upload.Send($"RELAY {token}");
+        using var receiver = new TcpClient();
+        await receiver.ConnectAsync(IPAddress.Loopback, int.Parse(made[^2]), _stop.Token);
+        Assert.StartsWith("OK 0 ", await upload.Line());
+        await upload.Raw("welt!"u8.ToArray());
+        var got = new byte[5];
+        await receiver.GetStream().ReadExactlyAsync(got, _stop.Token);
+        Assert.Equal("welt!"u8.ToArray(), got);
+
+        // Ein Schlüssel gilt nur einmal.
+        var thief = await Connect(tls: true);
+        await thief.Send($"RELAY {token}");
+        await Assert.ThrowsAnyAsync<IOException>(() => thief.Until("OK"));
+    }
+
+    [Theory]
+    [InlineData("8.8.8.8", true)]
+    [InlineData("127.0.0.1", false)]
+    [InlineData("10.1.2.3", false)]
+    [InlineData("192.168.0.1", false)]
+    [InlineData("100.64.0.1", false)]
+    [InlineData("::ffff:127.0.0.1", false)]
+    [InlineData("fd00::1", false)]
+    [InlineData("2a00:1450::1", true)]
+    public void Relay_never_connects_into_private_networks(string address, bool allowed) => Assert.Equal(allowed, DccRequest.IsPublic(IPAddress.Parse(address)));
+
+    private async Task<Peer> Plain(string server)
+    {
+        var tcp = new TcpClient();
+        await tcp.ConnectAsync(server.Split(':')[0], int.Parse(server.Split(':')[1]), _stop.Token);
+        var peer = new Peer(tcp, tcp.GetStream(), _stop.Token);
+        _devices.Add(peer);
+        return peer;
+    }
+
     private static X509Certificate2 NewCertificate()
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -264,6 +352,24 @@ public sealed class ServerTests : IAsyncLifetime
                 if (line.Contains(part)) return line;
             throw new IOException($"Verbindung zu, ohne \"{part}\"");
         }
+
+        /// <summary>Eine Zeile byteweise, damit keine Daten dahinter verschluckt werden.</summary>
+        public async Task<string> Line()
+        {
+            var line = new List<byte>();
+            var one = new byte[1];
+            while (await stream.ReadAsync(one, ct) == 1 && one[0] != '\n') line.Add(one[0]);
+            return Encoding.UTF8.GetString([.. line]).TrimEnd('\r');
+        }
+
+        public async Task<string> Bytes(int count)
+        {
+            var buffer = new byte[count];
+            await stream.ReadExactlyAsync(buffer, ct);
+            return Encoding.UTF8.GetString(buffer);
+        }
+
+        public async Task Raw(byte[] data) => await stream.WriteAsync(data, ct);
 
         public void Dispose() => tcp.Dispose();
     }

@@ -5,6 +5,9 @@
     "certificate": "/data/fullchain.pem",
     "key": "/data/privkey.pem"
   },
+  // DCC-Relais für Geräte hinter CGNAT: öffentliche IP des Servers eintragen und die Ports freigeben.
+  // DCC relay for devices behind CGNAT: set the server's public IP and open the ports.
+  // "dcc": { "address": "203.0.113.5", "firstPort": 50000, "lastPort": 50009, "maxSizeMb": 0 },
   "users": [
     {
       "name": "anna",

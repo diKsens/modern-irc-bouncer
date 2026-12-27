@@ -29,15 +29,24 @@ public sealed class BouncerServer
     {
         _config = config;
         Devices = new DeviceStore(dataFolder);
+        Relay = new Relay(config.Dcc);
         var store = new ChannelStore(Path.Combine(dataFolder, "channels.json"));
         foreach (var user in config.Users)
-            _users[user.Name] = (user, user.Networks.ToDictionary(n => n.Name, n => new Network(user.Name, n, store, dataFolder), StringComparer.OrdinalIgnoreCase));
+            _users[user.Name] = (user, user.Networks.ToDictionary(n => n.Name, n => new Network(user.Name, n, store, dataFolder, Relay), StringComparer.OrdinalIgnoreCase));
         if (config.UsesTls) LoadCertificate(); // Fehler gleich beim Start zeigen.
         _listener = new TcpListener(config.ListenAddress, config.Listen.Port);
         if (config.Listen.Address == "*") _listener.Server.DualMode = true;
     }
 
     public DeviceStore Devices { get; }
+
+    public Relay Relay { get; }
+
+    /// <summary>Ein falscher Schlüssel zählt wie eine falsche Anmeldung.</summary>
+    public async Task RelayAsync(IPAddress remote, string token, Stream client)
+    {
+        if (!IsBlocked(remote) && !await Relay.AttachAsync(token, client)) Failed(remote);
+    }
 
     public bool UsesTls => _config.UsesTls;
 
@@ -72,7 +81,14 @@ public sealed class BouncerServer
         finally { _listener.Stop(); }
         await Task.WhenAll(networks);
         // Erst wenn alle Geräte abgemeldet sind, ist ihr Stand gespeichert.
-        for (var i = 0; i < MaxConnections; i++) await _connections.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+        using (var patience = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+        {
+            try
+            {
+                for (var i = 0; i < MaxConnections; i++) await _connections.WaitAsync(patience.Token);
+            }
+            catch (OperationCanceledException) { } // Eine laufende Übertragung wird nicht abgewartet.
+        }
         foreach (var network in _users.Values.SelectMany(u => u.Networks.Values)) network.Dispose();
     }
 

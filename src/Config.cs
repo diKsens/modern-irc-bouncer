@@ -13,6 +13,17 @@ public sealed class ListenConfig
     public string Key { get; set; } = "";
 }
 
+public sealed class DccConfig
+{
+    /// <summary>Öffentliche IP-Adresse des Bouncers. Leer schaltet das Relais ab.</summary>
+    public string Address { get; set; } = "";
+    /// <summary>Ports für die Gegenseiten, in der Firewall freigeben.</summary>
+    public int FirstPort { get; set; } = 50000;
+    public int LastPort { get; set; } = 50009;
+    /// <summary>Größte Datei in MB, 0 ohne Grenze.</summary>
+    public int MaxSizeMb { get; set; }
+}
+
 public sealed class NetworkConfig
 {
     public string Name { get; set; } = "";
@@ -43,6 +54,7 @@ public sealed class UserConfig
 public sealed class BouncerConfig
 {
     public ListenConfig Listen { get; set; } = new();
+    public DccConfig Dcc { get; set; } = new();
     public List<UserConfig> Users { get; set; } = [];
 
     private static readonly JsonSerializerOptions Options = new()
@@ -70,6 +82,8 @@ public sealed class BouncerConfig
         if (Listen.Certificate.Length > 0 != Listen.Key.Length > 0) throw Wrong(T("Zum Zertifikat gehört ein Schlüssel: listen.certificate und listen.key."));
         // Ohne TLS ginge das Passwort offen durchs Netz.
         if (!UsesTls && !IPAddress.IsLoopback(ListenAddress)) throw Wrong(T("Ohne Zertifikat lauscht der Bouncer nur auf 127.0.0.1 oder ::1."));
+        if (Dcc.Address.Length > 0 && (!IPAddress.TryParse(Dcc.Address, out _) || !UsesTls || Dcc.FirstPort < 1024 || Dcc.LastPort > 65535 || Dcc.LastPort < Dcc.FirstPort))
+            throw Wrong(T("dcc braucht eine IP-Adresse, TLS und einen Portbereich ab 1024."));
         if (Users.Count == 0) throw Wrong(T("Es ist kein Nutzer angelegt."));
         Unique(Users.Select(u => u.Name));
         foreach (var user in Users)

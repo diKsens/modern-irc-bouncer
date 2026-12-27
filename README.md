@@ -4,7 +4,7 @@
 
 A bouncer for [Modern IRC Client](https://github.com/diKsens/modern-irc-client) that also works with other IRC clients. It stays connected to your networks while your devices come and go.
 
-**Early state**, not yet in daily use. A DCC relay is next.
+**Early state**, not yet in daily use.
 
 ## What works
 
@@ -14,6 +14,7 @@ A bouncer for [Modern IRC Client](https://github.com/diKsens/modern-irc-client) 
 - `server-time` for clients that ask for it
 - Delivers what each device missed
 - Archive with search and shared read state (with Modern IRC Client)
+- DCC relay for files and chat when you are behind CGNAT (with Modern IRC Client)
 - Blocks an address for 10 minutes after 5 failed logins
 
 ## Set up
@@ -58,6 +59,10 @@ Put the fingerprint into `certificates` of your user. Then `user/network` withou
 Messages are stored per network in SQLite under `data/archive/`. Whoever runs the server can read them. CTCP (including encrypted messages) and messages to or from services such as NickServ are not stored. With the same password on several devices, name each one so the bouncer knows what it missed: `user/network@phone:password`. Paired devices are told apart by their certificate.
 
 `/msg *modernirc status`, `keep 90` (days, `0` forever), `exclude #channel`, `include #channel`, `off`, `on`. Excluded messages are kept for 2 days, only to deliver them to your devices.
+
+## DCC relay
+
+Set `dcc.address` in `bouncer.json` to the server's public IP and open the ports. Modern IRC Client then sends and receives through the bouncer on its own: your device connects to the bouncer with a one-time key over TLS, the other side connects with ordinary DCC (unencrypted) and only sees the bouncer's address. Nothing is stored. The bouncer never connects to private addresses, and runs at most 4 transfers per user.
 
 ## License
 

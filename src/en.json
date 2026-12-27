@@ -56,5 +56,13 @@
   "Archiv ist an.": "Archive is on.",
   "Aufbewahrung: {0}": "Retention: {0}",
   "{0} kommt nicht mehr ins Archiv.": "{0} is no longer archived.",
-  "{0} kommt wieder ins Archiv.": "{0} is archived again."
+  "{0} kommt wieder ins Archiv.": "{0} is archived again.",
+  "Die Adresse der Gegenseite ist nicht erlaubt.": "The other side's address is not allowed.",
+  "Es laufen schon zu viele Übertragungen.": "Too many transfers are running.",
+  "Kein Port für das Relais frei.": "No free port for the relay.",
+  "Die Gegenseite ist nicht erreichbar oder hat nicht reagiert.": "The other side cannot be reached or did not respond.",
+  "Das Angebot ist abgelaufen oder schon angenommen.": "The offer has expired or was already accepted.",
+  "Diese Übertragung geht über das Relais nicht.": "The relay cannot handle this transfer.",
+  "Die Datei ist zu groß für das Relais.": "The file is too large for the relay.",
+  "dcc braucht eine IP-Adresse, TLS und einen Portbereich ab 1024.": "dcc needs an IP address, TLS and a port range starting at 1024."
 }

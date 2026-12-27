@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 
 namespace IrcClient.Bouncer;
 
-public sealed record Message(long Id, long Time, string Target, string Nick, string Kind, string Text);
+public sealed record Message(long Id, long Time, string Target, string Nick, string Kind, string Text, string Host = "");
 
 /// <summary>
 /// Die Nachrichten eines Netzes in einer SQLite-Datei: zum Nachliefern und zum Suchen.
@@ -35,7 +35,7 @@ public sealed partial class Archive : IDisposable
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=NORMAL;
             CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, target TEXT NOT NULL,
-                key TEXT NOT NULL, nick TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, plain TEXT NOT NULL, keep INTEGER NOT NULL);
+                key TEXT NOT NULL, nick TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, plain TEXT NOT NULL, keep INTEGER NOT NULL, host TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS messages_key ON messages(key, time, id);
             CREATE INDEX IF NOT EXISTS messages_time ON messages(time);
             CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -69,13 +69,13 @@ public sealed partial class Archive : IDisposable
 
     // ---- Schreiben ----
 
-    public void Add(string target, string nick, string kind, string text)
+    public void Add(string target, string nick, string host, string kind, string text)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var key = target.ToLowerInvariant();
         var keep = Setting("off").Length == 0 && !Excluded().Contains(key);
-        Execute("INSERT INTO messages(time, target, key, nick, kind, text, plain, keep) VALUES ($0, $1, $2, $3, $4, $5, $6, $7)",
-            now, target, key, nick, kind, text, Formatting().Replace(text, ""), keep ? 1 : 0);
+        Execute("INSERT INTO messages(time, target, key, nick, kind, text, plain, keep, host) VALUES ($0, $1, $2, $3, $4, $5, $6, $7, $8)",
+            now, target, key, nick, kind, text, Formatting().Replace(text, ""), keep ? 1 : 0, host);
         if (now - _pruned > Day) Prune();
     }
 
@@ -101,7 +101,7 @@ public sealed partial class Archive : IDisposable
 
     /// <summary>Was nach <paramref name="after"/> kam, je Gespräch höchstens die neuesten <paramref name="perChat"/>, älteste zuerst. Mit dem Originaltext.</summary>
     public List<Message> Since(long after, int perChat) => Read("""
-        SELECT id, time, target, nick, kind, text FROM
+        SELECT id, time, target, nick, kind, text, host FROM
             (SELECT *, row_number() OVER (PARTITION BY key ORDER BY id DESC) AS place FROM messages WHERE id > $0)
         WHERE place <= $1 ORDER BY id
         """, after, perChat);
@@ -180,7 +180,7 @@ public sealed partial class Archive : IDisposable
         using var command = Command(sql, values);
         using var reader = command.ExecuteReader();
         var rows = new List<Message>();
-        while (reader.Read()) rows.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5)));
+        while (reader.Read()) rows.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.FieldCount > 6 ? reader.GetString(6) : ""));
         return rows;
     }
 }
