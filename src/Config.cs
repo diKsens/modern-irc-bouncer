@@ -14,6 +14,13 @@ public sealed class ListenConfig
     public string Key { get; set; } = "";
 }
 
+public sealed class IdentConfig
+{
+    public string Address { get; set; } = "*";
+    /// <summary>Üblich ist 113, die Netze fragen nur dort. -1 schaltet den Dienst ab (0 wählt in Tests einen freien Port).</summary>
+    public int Port { get; set; } = -1;
+}
+
 public sealed class DccConfig
 {
     /// <summary>Öffentliche IP-Adresse des Bouncers. Leer schaltet das Relais ab.</summary>
@@ -89,6 +96,7 @@ public sealed class BouncerConfig
 {
     public ListenConfig Listen { get; set; } = new();
     public DccConfig Dcc { get; set; } = new();
+    public IdentConfig Ident { get; set; } = new();
     /// <summary>Ob Geräte Vorschauen durch den Bouncer laden dürfen.</summary>
     public bool Previews { get; set; } = true;
     public List<UserConfig> Users { get; set; } = [];
@@ -116,6 +124,7 @@ public sealed class BouncerConfig
     {
         if (Listen.Address != "*" && !IPAddress.TryParse(Listen.Address, out _)) throw Wrong(T("listen.address ist keine IP-Adresse."));
         if (Listen.Certificate.Length > 0 != Listen.Key.Length > 0) throw Wrong(T("Zum Zertifikat gehört ein Schlüssel: listen.certificate und listen.key."));
+        if (Ident.Port is < -1 or > 65535 || (Ident.Address != "*" && !IPAddress.TryParse(Ident.Address, out _))) throw Wrong(T("ident.address oder ident.port ist ungültig."));
         // Ohne TLS ginge das Passwort offen durchs Netz.
         if (!UsesTls && !IPAddress.IsLoopback(ListenAddress)) throw Wrong(T("Ohne Zertifikat lauscht der Bouncer nur auf 127.0.0.1 oder ::1."));
         if (Dcc.Address.Length > 0 && (!IPAddress.TryParse(Dcc.Address, out _) || !UsesTls || Dcc.FirstPort < 1024 || Dcc.LastPort > 65535 || Dcc.LastPort < Dcc.FirstPort))

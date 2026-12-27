@@ -85,6 +85,10 @@ Der Bouncer meldet sich selbst an: per SASL (`account`, `accountPassword`) oder,
 
 Du brauchst dafür beim Dienst die Berechtigung für den Channel. `accountPassword` steht im Klartext in `bouncer.json`, die Datei sollte nur der Bouncer lesen können. Leere in Modern IRC Client beim Bouncer-Eintrag „Nach dem Verbinden“, sonst meldet sich auch jedes Gerät an.
 
+## Ident
+
+Ohne Ident zeigt ein Netz den Nutzernamen mit Tilde (`~anna`). Mit `"ident": { "port": 113 }` in `bouncer.json`, der Portfreigabe `113:113` in `compose.yml` und offenem TCP-Port 113 in der Firewall beantwortet der Bouncer die Rückfrage des Netzes. Er nennt den Namen nur für seine eigenen Verbindungen und nur dem Server am anderen Ende, allen anderen antwortet er nicht. Außerhalb von Docker braucht Port 113 das Recht, niedrige Ports zu öffnen.
+
 ## Skripte
 
 Skripte in `data/scripts/<nutzer>/<netz>/` (Namen klein geschrieben) laufen im Bouncer, auch wenn alle Geräte aus sind. Es sind dieselben Sprachen und dasselbe `irc`-Objekt wie in [Modern IRC Client](https://github.com/diKsens/modern-irc-client/blob/main/docs/SKRIPTE.md): `.py`, `.js` und `.mrc`.

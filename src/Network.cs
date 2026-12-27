@@ -71,6 +71,7 @@ public sealed partial class Network : IDisposable
     public string Name => _config.Name;
     /// <summary>Die Skripte dieses Netzes, sie laufen erst mit dem Server.</summary>
     public ScriptRunner? Scripts { get; set; }
+    public IdentServer? Ident { get; set; }
     /// <summary>Angenommene Dateien und wer welche schicken darf.</summary>
     public FileInbox Inbox { get; }
     private string _userHost = "";
@@ -304,6 +305,11 @@ public sealed partial class Network : IDisposable
         }
     }
 
+    private sealed class Forget(Action action) : IDisposable
+    {
+        public void Dispose() => action();
+    }
+
     private void Report(string reason)
     {
         Log.Write($"{_id}: {reason}");
@@ -315,6 +321,9 @@ public sealed partial class Network : IDisposable
         await using var connection = new IrcConnection();
         using var alive = CancellationTokenSource.CreateLinkedTokenSource(ct);
         alive.CancelAfter(TimeSpan.FromSeconds(30));
+        // Das Netz fragt gleich nach dem Verbinden, noch während TLS ausgehandelt wird.
+        connection.SocketConnected = (local, remote) => Ident?.Add(connection, local, remote, UserName(_config.Nick));
+        using var forget = new Forget(() => Ident?.Remove(connection));
         await connection.ConnectAsync(_config.Host, _config.Port, _config.Tls, alive.Token);
         alive.CancelAfter(DeadAfter);
 

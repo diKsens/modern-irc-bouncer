@@ -85,6 +85,10 @@ The bouncer logs in by itself: with SASL (`account`, `accountPassword`) or, wher
 
 The service has to grant you that right for the channel. `accountPassword` is stored in plain text in `bouncer.json`, so only the bouncer should be able to read the file. In Modern IRC Client, leave “After connecting” empty for the bouncer entry, otherwise every device logs in as well.
 
+## Ident
+
+Without ident a network shows the user name with a tilde (`~anna`). With `"ident": { "port": 113 }` in `bouncer.json`, the port mapping `113:113` in `compose.yml` and TCP port 113 open in the firewall, the bouncer answers the network's query. It names the user only for its own connections and only to the server at the other end; everyone else gets no answer. Outside Docker, port 113 needs the right to open low ports.
+
 ## Scripts
 
 Scripts in `data/scripts/<user>/<network>/` (lower-case names) run inside the bouncer, even when all your devices are off. They use the same languages and the same `irc` object as [Modern IRC Client](https://github.com/diKsens/modern-irc-client/blob/main/docs/en/SCRIPTING.md): `.py`, `.js` and `.mrc`.
