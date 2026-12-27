@@ -1,0 +1,180 @@
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
+namespace IrcClient.Bouncer;
+
+/// <summary>Hält die Netzverbindungen und nimmt Geräte an.</summary>
+public sealed class BouncerServer
+{
+    private const int MaxConnections = 200;
+    private const int MaxFailures = 5;
+    private static readonly TimeSpan BlockTime = TimeSpan.FromMinutes(10);
+
+    private readonly BouncerConfig _config;
+    private readonly Dictionary<string, (UserConfig User, Dictionary<string, Network> Networks)> _users = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<IPAddress, (int Failures, DateTime Since)> _failures = [];
+    private readonly SemaphoreSlim _hashing = new(2);
+    private readonly SemaphoreSlim _connections = new(MaxConnections);
+    private readonly string _unknownUserHash = Passwords.Hash(Guid.NewGuid().ToString());
+    private readonly TcpListener _listener;
+    private SslStreamCertificateContext? _certificate;
+    private DateTime _certificateTime;
+
+    public BouncerServer(BouncerConfig config, string dataFolder)
+    {
+        _config = config;
+        var store = new ChannelStore(Path.Combine(dataFolder, "channels.json"));
+        foreach (var user in config.Users)
+            _users[user.Name] = (user, user.Networks.ToDictionary(n => n.Name, n => new Network(user.Name, n, store), StringComparer.OrdinalIgnoreCase));
+        if (config.UsesTls) LoadCertificate(); // Fehler gleich beim Start zeigen.
+        _listener = new TcpListener(config.ListenAddress, config.Listen.Port);
+        if (config.Listen.Address == "*") _listener.Server.DualMode = true;
+    }
+
+    public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+
+    public void Start()
+    {
+        _listener.Start();
+        Log.Write(T("Lauscht auf Port {0} ({1}).", Port, _config.UsesTls ? "TLS" : T("unverschlüsselt, nur lokal")));
+    }
+
+    public async Task RunAsync(CancellationToken ct)
+    {
+        var networks = _users.Values.SelectMany(u => u.Networks.Values).Select(n => n.RunAsync(ct)).ToList();
+        try
+        {
+            while (true)
+            {
+                var client = await _listener.AcceptTcpClientAsync(ct);
+                if (_connections.Wait(0, CancellationToken.None)) _ = ServeAsync(client, ct);
+                else client.Dispose();
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally { _listener.Stop(); }
+        await Task.WhenAll(networks);
+    }
+
+    private async Task ServeAsync(TcpClient client, CancellationToken ct)
+    {
+        try
+        {
+            using (client)
+            {
+                var remote = ((IPEndPoint)client.Client.RemoteEndPoint!).Address;
+                if (IsBlocked(remote)) return;
+                Stream stream = client.GetStream();
+                var fingerprint = "";
+                if (_config.UsesTls)
+                {
+                    var tls = new SslStream(stream);
+                    stream = tls;
+                    using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    limit.CancelAfter(TimeSpan.FromSeconds(15));
+                    var certificate = LoadCertificate();
+                    await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                    {
+                        ServerCertificateContext = certificate,
+                        // Geräte dürfen ein Zertifikat zeigen. Geprüft wird nicht die Ausstellerkette, sondern der Fingerabdruck bei der Anmeldung;
+                        // dass das Gerät den Schlüssel dazu besitzt, stellt TLS selbst sicher.
+                        ClientCertificateRequired = true,
+                        RemoteCertificateValidationCallback = (_, _, _, _) => true,
+                    }, limit.Token);
+                    if (tls.RemoteCertificate is X509Certificate2 shown) fingerprint = shown.GetCertHashString(HashAlgorithmName.SHA256);
+                }
+                await using (stream) await new ClientConnection(stream, remote, fingerprint, this).RunAsync(ct);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or OperationCanceledException or ObjectDisposedException) { }
+        finally { _connections.Release(); }
+    }
+
+    /// <summary>Lädt das Zertifikat neu, wenn sich die Datei geändert hat, etwa nach der Verlängerung durch Let's Encrypt.</summary>
+    private SslStreamCertificateContext LoadCertificate()
+    {
+        lock (_users)
+        {
+            var changed = File.GetLastWriteTimeUtc(_config.Listen.Certificate);
+            if (_certificate is not null && changed == _certificateTime) return _certificate;
+            try
+            {
+                using var pem = X509Certificate2.CreateFromPemFile(_config.Listen.Certificate, _config.Listen.Key);
+                // Windows kann mit dem Schlüssel direkt aus der PEM-Datei kein TLS anbieten.
+                var leaf = X509CertificateLoader.LoadPkcs12(pem.Export(X509ContentType.Pkcs12), null);
+                var chain = new X509Certificate2Collection();
+                chain.ImportFromPemFile(_config.Listen.Certificate);
+                _certificate = SslStreamCertificateContext.Create(leaf, chain, offline: true);
+                _certificateTime = changed;
+            }
+            catch (Exception ex) when (ex is CryptographicException or IOException && _certificate is not null)
+            {
+                // Mitten im Austausch passen die Dateien kurz nicht zusammen, dann gilt das alte weiter.
+                Log.Write(T("Das neue Zertifikat ließ sich nicht laden: {0}", ex.Message));
+            }
+            return _certificate!;
+        }
+    }
+
+    private bool IsBlocked(IPAddress address)
+    {
+        lock (_failures)
+        {
+            if (!_failures.TryGetValue(address, out var entry)) return false;
+            if (DateTime.UtcNow - entry.Since < BlockTime) return entry.Failures >= MaxFailures;
+            _failures.Remove(address);
+            return false;
+        }
+    }
+
+    /// <summary>Ein hinterlegtes Zertifikat ersetzt das Passwort.</summary>
+    /// <param name="login">Nutzer und Netz als "nutzer/netz" und das Passwort, beides darf bei einem Zertifikat leer sein.</param>
+    /// <returns>Das gewünschte Netz oder null bei falscher Anmeldung.</returns>
+    public async Task<Network?> LoginAsync(IPAddress remote, string fingerprint, (string Login, string Password) login, CancellationToken ct)
+    {
+        // "nutzer/netz@gerät": Der Gerätename ist wie bei soju erlaubt und wird noch nicht gebraucht.
+        var parts = login.Login.Split('@')[0].Split('/', 2);
+        var owners = fingerprint.Length == 0 ? [] : _users.Values.Where(u => u.User.Certificates.Any(c => BouncerConfig.Fingerprint(c) == fingerprint)).ToList();
+        if (IsBlocked(remote)) return null;
+
+        var user = owners.FirstOrDefault(u => u.User.Name.Equals(parts[0], StringComparison.OrdinalIgnoreCase));
+        // Gehört das Zertifikat nur einem Nutzer, reicht der Name des Netzes oder gar nichts.
+        if (user.User is null && owners.Count == 1 && !_users.ContainsKey(parts[0])) user = owners[0];
+        if (user.User is null) user = await CheckPasswordAsync(remote, parts[0], login.Password, ct);
+
+        if (user.User is null)
+        {
+            lock (_failures)
+            {
+                var count = _failures.TryGetValue(remote, out var entry) ? entry.Failures : 0;
+                _failures[remote] = (count + 1, DateTime.UtcNow);
+            }
+            Log.Write(T("Falsche Anmeldung von {0}", remote));
+            return null;
+        }
+
+        var name = parts.Length > 1 ? parts[1] : user.Networks.ContainsKey(parts[0]) ? parts[0] : "";
+        var network = name.Length > 0 ? user.Networks.GetValueOrDefault(name) : user.Networks.Count == 1 ? user.Networks.Values.First() : null;
+        if (network is null) Log.Write(T("{0}: unbekanntes Netz von {1}", user.User.Name, remote));
+        return network;
+    }
+
+    private async Task<(UserConfig User, Dictionary<string, Network> Networks)> CheckPasswordAsync(IPAddress remote, string name, string password, CancellationToken ct)
+    {
+        if (password.Length == 0) return default;
+        await _hashing.WaitAsync(ct);
+        try
+        {
+            // Während des Wartens kann die Adresse gesperrt worden sein.
+            if (IsBlocked(remote)) return default;
+            var known = _users.TryGetValue(name, out var user) && user.User.PasswordHash.Length > 0;
+            // Auch für unbekannte Nutzer rechnen, damit die Dauer keine Namen verrät.
+            return Passwords.Verify(password, known ? user.User.PasswordHash : _unknownUserHash) && known ? user : default;
+        }
+        finally { _hashing.Release(); }
+    }
+}

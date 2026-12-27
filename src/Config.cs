@@ -1,0 +1,106 @@
+using System.Net;
+using System.Text.Json;
+
+namespace IrcClient.Bouncer;
+
+public sealed class ListenConfig
+{
+    /// <summary>"*" für alle Adressen.</summary>
+    public string Address { get; set; } = "*";
+    public int Port { get; set; } = 6697;
+    /// <summary>Zertifikatskette und Schlüssel als PEM, z. B. von Let's Encrypt.</summary>
+    public string Certificate { get; set; } = "";
+    public string Key { get; set; } = "";
+}
+
+public sealed class NetworkConfig
+{
+    public string Name { get; set; } = "";
+    public string Host { get; set; } = "";
+    public int Port { get; set; } = 6697;
+    public bool Tls { get; set; } = true;
+    public string Nick { get; set; } = "";
+    public string RealName { get; set; } = "";
+    public string ServerPassword { get; set; } = "";
+    /// <summary>Konto für SASL, leer für den Nick.</summary>
+    public string Account { get; set; } = "";
+    public string AccountPassword { get; set; } = "";
+    public List<string> Channels { get; set; } = [];
+    /// <summary>Rohe IRC-Zeilen nach dem Anmelden, z. B. für NickServ ohne SASL.</summary>
+    public List<string> Perform { get; set; } = [];
+}
+
+public sealed class UserConfig
+{
+    public string Name { get; set; } = "";
+    /// <summary>Leer, wenn sich der Nutzer nur mit Zertifikat anmelden darf.</summary>
+    public string PasswordHash { get; set; } = "";
+    /// <summary>SHA-256-Fingerabdrücke der Client-Zertifikate.</summary>
+    public List<string> Certificates { get; set; } = [];
+    public List<NetworkConfig> Networks { get; set; } = [];
+}
+
+public sealed class BouncerConfig
+{
+    public ListenConfig Listen { get; set; } = new();
+    public List<UserConfig> Users { get; set; } = [];
+
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow, // Tippfehler sollen auffallen.
+    };
+
+    public static BouncerConfig Parse(string json)
+    {
+        var config = JsonSerializer.Deserialize<BouncerConfig>(json, Options) ?? throw new InvalidDataException(T("Die Konfiguration ist leer."));
+        config.Check();
+        return config;
+    }
+
+    public bool UsesTls => Listen.Certificate.Length > 0;
+
+    public IPAddress ListenAddress => Listen.Address == "*" ? IPAddress.IPv6Any : IPAddress.Parse(Listen.Address);
+
+    private void Check()
+    {
+        if (Listen.Address != "*" && !IPAddress.TryParse(Listen.Address, out _)) throw Wrong(T("listen.address ist keine IP-Adresse."));
+        if (Listen.Certificate.Length > 0 != Listen.Key.Length > 0) throw Wrong(T("Zum Zertifikat gehört ein Schlüssel: listen.certificate und listen.key."));
+        // Ohne TLS ginge das Passwort offen durchs Netz.
+        if (!UsesTls && !IPAddress.IsLoopback(ListenAddress)) throw Wrong(T("Ohne Zertifikat lauscht der Bouncer nur auf 127.0.0.1 oder ::1."));
+        if (Users.Count == 0) throw Wrong(T("Es ist kein Nutzer angelegt."));
+        Unique(Users.Select(u => u.Name));
+        foreach (var user in Users)
+        {
+            if (user.PasswordHash.Length == 0 && user.Certificates.Count == 0) throw Wrong(T("{0}: passwordHash oder certificates fehlt.", user.Name));
+            if (user.PasswordHash.Length > 0 && !Passwords.IsHash(user.PasswordHash)) throw Wrong(T("{0}: passwordHash ist ungültig. Erzeugen mit: modern-irc-bouncer hash", user.Name));
+            if (user.Certificates.Count > 0 && !UsesTls) throw Wrong(T("{0}: Zertifikate gehen nur mit TLS.", user.Name));
+            if (user.Certificates.Any(c => Fingerprint(c).Length != 64 || !Fingerprint(c).All(char.IsAsciiHexDigit)))
+                throw Wrong(T("{0}: certificates erwartet SHA-256-Fingerabdrücke mit 64 Hex-Zeichen.", user.Name));
+            Unique(user.Networks.Select(n => n.Name));
+            foreach (var network in user.Networks)
+            {
+                if (network.Host.Length == 0 || network.Nick.Length == 0 || network.Port is < 1 or > 65535)
+                    throw Wrong(T("{0}/{1}: host, port und nick müssen gesetzt sein.", user.Name, network.Name));
+                if (network.Nick.AsSpan().IndexOfAny(" :\r\n\0") >= 0 || network.Channels.Any(c => c.AsSpan().IndexOfAny(" ,\r\n\0\a") >= 0))
+                    throw Wrong(T("{0}/{1}: Nick oder Channel enthält unerlaubte Zeichen.", user.Name, network.Name));
+            }
+        }
+    }
+
+    /// <summary>Fingerabdrücke werden mit oder ohne Doppelpunkte und in jeder Schreibweise angenommen.</summary>
+    public static string Fingerprint(string text) => text.Replace(":", "").Replace(" ", "").ToUpperInvariant();
+
+    /// <summary>Namen stehen in der Anmeldung als "nutzer/netz:passwort", daher ohne diese Zeichen.</summary>
+    private static void Unique(IEnumerable<string> names)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in names)
+            if (name.Length == 0 || name.AsSpan().IndexOfAny("/:@ \r\n\0") >= 0 || !seen.Add(name))
+                throw Wrong(T("Der Name \"{0}\" ist leer, doppelt oder enthält / : @ oder Leerzeichen.", name));
+    }
+
+    private static InvalidDataException Wrong(string message) => new(message);
+}

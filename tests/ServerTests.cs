@@ -1,0 +1,183 @@
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using IrcClient.Bouncer;
+
+namespace ModernIrcBouncer.Tests;
+
+/// <summary>Braucht einen echten IRC-Server, z. B. ngircd: IRC_TEST_SERVER=127.0.0.1:16667. Ohne ihn werden die Tests übersprungen.</summary>
+public sealed class ServerTests : IAsyncLifetime
+{
+    private static readonly string? Upstream = Environment.GetEnvironmentVariable("IRC_TEST_SERVER");
+    private readonly string _folder = Directory.CreateTempSubdirectory("bnc").FullName;
+    private readonly CancellationTokenSource _stop = new(TimeSpan.FromSeconds(60));
+    private readonly List<Device> _devices = [];
+    private Task _running = Task.CompletedTask;
+    private BouncerServer? _server;
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
+    {
+        foreach (var device in _devices) device.Dispose();
+        _stop.Cancel();
+        await _running;
+        Directory.Delete(_folder, true);
+    }
+
+    private void Start(object users, bool tls)
+    {
+        var listen = new Dictionary<string, object> { ["address"] = "127.0.0.1", ["port"] = 1 };
+        if (tls)
+        {
+            using var key = RSA.Create(2048);
+            using var certificate = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
+                .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+            File.WriteAllText(Path.Combine(_folder, "cert.pem"), certificate.ExportCertificatePem());
+            File.WriteAllText(Path.Combine(_folder, "key.pem"), key.ExportPkcs8PrivateKeyPem());
+            listen["certificate"] = Path.Combine(_folder, "cert.pem");
+            listen["key"] = Path.Combine(_folder, "key.pem");
+        }
+        var config = BouncerConfig.Parse(JsonSerializer.Serialize(new { listen, users }));
+        config.Listen.Port = 0;
+        _server = new BouncerServer(config, _folder);
+        _server.Start();
+        _running = _server.RunAsync(_stop.Token);
+    }
+
+    private static object Network(string nick, params string[] channels)
+    {
+        var (host, port) = (Upstream!.Split(':')[0], int.Parse(Upstream.Split(':')[1]));
+        return new { name = "test", host, port, tls = false, nick, channels };
+    }
+
+    private async Task<Device> Connect(X509Certificate2? certificate = null, bool tls = false)
+    {
+        var tcp = new TcpClient();
+        await tcp.ConnectAsync("127.0.0.1", _server!.Port, _stop.Token);
+        Stream stream = tcp.GetStream();
+        if (tls)
+        {
+            var secure = new SslStream(stream);
+            await secure.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = "localhost",
+                RemoteCertificateValidationCallback = (_, _, _, _) => true,
+                ClientCertificates = certificate is null ? null : [certificate],
+            }, _stop.Token);
+            stream = secure;
+        }
+        var device = new Device(tcp, stream, _stop.Token);
+        _devices.Add(device);
+        return device;
+    }
+
+    private async Task<Device> Login(string password)
+    {
+        var device = await Connect();
+        await device.Send($"PASS :{password}", "NICK egal", "USER egal 0 * :egal");
+        return device;
+    }
+
+    [Fact]
+    public async Task Stays_connected_and_tells_every_device_the_state()
+    {
+        if (Upstream is null) return;
+        var nick = "b" + Random.Shared.Next(10000, 99999);
+        var channel = "#" + nick;
+        Start(new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { Network(nick, channel) } } }, tls: false);
+
+        var first = await Login("anna/test:geheim123");
+        await first.Until($"366 {nick} {channel}");
+        await first.Send($"TOPIC {channel} :Hallo Welt");
+        await first.Until("TOPIC");
+
+        var second = await Login("anna/test:geheim123");
+        await second.Until($"332 {nick} {channel} :Hallo Welt");
+        await second.Until($"353 {nick} = {channel} :@{nick}");
+
+        // Was ein Gerät schreibt, sieht auch das andere.
+        await first.Send($"PRIVMSG {channel} :von Gerät eins");
+        Assert.Contains($":{nick}!", await second.Until("von Gerät eins"));
+
+        // Geht ein Gerät, bleibt der Bouncer im Channel.
+        await first.Send("QUIT :tschüss");
+        await second.Send($"NAMES {channel}");
+        await second.Until($"= {channel} :@{nick}");
+
+        // Verlassene Channels bleiben auch nach einem Neustart verlassen.
+        await second.Send($"PART {channel}");
+        await second.Until("PART");
+        Assert.Contains(channel, File.ReadAllText(Path.Combine(_folder, "channels.json")));
+        var saved = new ChannelStore(Path.Combine(_folder, "channels.json")).Load("anna/test");
+        Assert.Empty(saved.Joined);
+        Assert.Contains(channel, saved.Parted);
+    }
+
+    [Fact]
+    public async Task Refuses_wrong_passwords_and_blocks_guessing()
+    {
+        if (Upstream is null) return;
+        Start(new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { Network("b" + Random.Shared.Next(10000, 99999)) } } }, tls: false);
+        for (var i = 0; i < 5; i++) await (await Login("anna/test:falsch")).Until(" 464 ");
+        // Danach hilft auch das richtige Passwort nicht.
+        var blocked = await Connect();
+        await Assert.ThrowsAnyAsync<IOException>(async () =>
+        {
+            await blocked.Send("PASS :anna/test:geheim123", "NICK a", "USER a 0 * :a");
+            await blocked.Until(" 001 ");
+        });
+    }
+
+    [Fact]
+    public async Task Certificate_replaces_the_password()
+    {
+        if (Upstream is null) return;
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var made = new CertificateRequest("CN=anna", key, HashAlgorithmName.SHA256).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        using var mine = X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pkcs12), null);
+        using var otherKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var otherMade = new CertificateRequest("CN=anna", otherKey, HashAlgorithmName.SHA256).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        using var other = X509CertificateLoader.LoadPkcs12(otherMade.Export(X509ContentType.Pkcs12), null);
+        var nick = "b" + Random.Shared.Next(10000, 99999);
+        // Ohne passwordHash geht es nur mit Zertifikat.
+        Start(new[] { new { name = "anna", certificates = new[] { mine.GetCertHashString(HashAlgorithmName.SHA256) }, networks = new[] { Network(nick) } } }, tls: true);
+
+        // Serverpasswort "nutzer/netz".
+        var byPass = await Connect(mine, tls: true);
+        await byPass.Send("PASS :anna/test", "NICK a", "USER a 0 * :a");
+        await byPass.Until(" 001 ");
+
+        // SASL EXTERNAL, wie es viele Clients können.
+        var bySasl = await Connect(mine, tls: true);
+        await bySasl.Send("CAP LS 302", "NICK a", "USER a 0 * :a", "CAP REQ :sasl", "AUTHENTICATE EXTERNAL");
+        await bySasl.Until("AUTHENTICATE +");
+        await bySasl.Send("AUTHENTICATE +");
+        await bySasl.Until(" 903 ");
+        await bySasl.Send("CAP END");
+        await bySasl.Until(" 001 ");
+
+        var stranger = await Connect(other, tls: true);
+        await stranger.Send("PASS :anna/test", "NICK a", "USER a 0 * :a");
+        await stranger.Until(" 464 ");
+    }
+
+    private sealed class Device(TcpClient tcp, Stream stream, CancellationToken ct) : IDisposable
+    {
+        private readonly StreamReader _reader = new(stream, Encoding.UTF8);
+
+        public async Task Send(params string[] lines) => await stream.WriteAsync(Encoding.UTF8.GetBytes(string.Join("", lines.Select(l => l + "\r\n"))), ct);
+
+        public async Task<string> Until(string part)
+        {
+            while (await _reader.ReadLineAsync(ct) is { } line)
+                if (line.Contains(part)) return line;
+            throw new IOException($"Verbindung zu, ohne \"{part}\"");
+        }
+
+        public void Dispose() => tcp.Dispose();
+    }
+}

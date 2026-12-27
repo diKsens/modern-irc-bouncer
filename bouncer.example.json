@@ -1,0 +1,28 @@
+// Vorlage / template. Kopieren nach data/bouncer.json / copy to data/bouncer.json.
+{
+  "listen": {
+    "port": 6697,
+    "certificate": "/data/fullchain.pem",
+    "key": "/data/privkey.pem"
+  },
+  "users": [
+    {
+      "name": "anna",
+      // modern-irc-bouncer hash
+      "passwordHash": "",
+      // modern-irc-bouncer fingerprint client.pem
+      "certificates": [],
+      "networks": [
+        {
+          "name": "libera",
+          "host": "irc.libera.chat",
+          "port": 6697,
+          "nick": "anna",
+          // "account": "anna", "accountPassword": "…",   SASL
+          // "perform": ["PRIVMSG NickServ :IDENTIFY …"],
+          "channels": ["#libera"]
+        }
+      ]
+    }
+  ]
+}

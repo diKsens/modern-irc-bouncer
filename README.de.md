@@ -1,0 +1,50 @@
+# modern-irc-bouncer
+
+[English](README.md)
+
+Ein Bouncer für [Modern IRC Client](https://github.com/diKsens/modern-irc-client), der auch mit anderen IRC-Clients geht. Er bleibt mit deinen Netzen verbunden, während deine Geräte kommen und gehen.
+
+**Früher Stand.** Verbinden und Anmelden gehen. Verpasste Nachrichten hebt er **noch nicht** auf. Als Nächstes kommen Archiv mit Suche, gemeinsamer Lesestand und ein DCC-Relais.
+
+## Was geht
+
+- Mehrere Nutzer und Netze, TLS, SASL oder eigene Befehle nach dem Verbinden, automatisches Wiederverbinden
+- Mehrere Geräte gleichzeitig, jedes sieht Channels, Topics, Nutzerlisten und was die anderen schreiben
+- Anmeldung mit Passwort, Client-Zertifikat oder beidem
+- `server-time` für Clients, die es anfordern
+- Nach 5 falschen Anmeldungen ist eine Adresse 10 Minuten gesperrt
+
+## Einrichten
+
+```sh
+git clone --recurse-submodules <dieses Repository>
+cd modern-irc-bouncer
+mkdir data && cp bouncer.example.json data/bouncer.json
+docker compose build
+docker compose run --rm -it bouncer hash     # Ergebnis bei passwordHash eintragen
+sudo chown -R 1654 data && sudo chmod 700 data
+docker compose up -d
+```
+
+Ohne Docker (.NET 10): `dotnet run --project src -- data/bouncer.json`.
+
+Der Bouncer braucht ein Zertifikat, dem deine Geräte vertrauen, z. B. von Let's Encrypt. Nach einer Verlängerung lädt er die Dateien neu. Ohne Zertifikat lauscht er nur auf 127.0.0.1.
+
+Die Passwörter für die Netze stehen im Klartext in `bouncer.json`, weil der Bouncer sie senden muss. Schütze die Datei.
+
+## Anmelden
+
+Im Client pro Netz einen Servereintrag mit der Adresse des Bouncers und TLS anlegen. Serverpasswort: `nutzer/netz:passwort` (wie bei ZNC). SASL PLAIN mit `nutzer/netz` als Konto geht auch.
+
+## Client-Zertifikat
+
+```sh
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj /CN=mein-laptop -keyout client.key -out client.pem
+openssl x509 -in client.pem -noout -fingerprint -sha256
+```
+
+Den Fingerabdruck beim Nutzer unter `certificates` eintragen. Dann reicht `nutzer/netz` ohne Passwort (Serverpasswort oder SASL EXTERNAL). Ohne `passwordHash` geht nur noch das Zertifikat. Modern IRC Client kann noch kein Zertifikat senden, das kommt gerade dazu.
+
+## Lizenz
+
+GPL-3.0. Der Verbindungscode stammt aus dem Client und liegt als Submodul in `client/`.

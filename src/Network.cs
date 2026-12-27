@@ -1,0 +1,436 @@
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Text;
+using System.Threading.Channels;
+using IrcClient.Core;
+
+namespace IrcClient.Bouncer;
+
+/// <summary>
+/// Die dauerhafte Verbindung eines Nutzers zu einem Netz samt allem, was ein neu angemeldetes Gerät erfahren muss.
+/// Zustand und Geräteliste ändern sich nur unter <see cref="_gate"/>.
+/// </summary>
+public sealed class Network
+{
+    public const string ServerName = "modern-irc-bouncer";
+    private const int QueueLimit = 500;
+    private static readonly TimeSpan PingAfter = TimeSpan.FromSeconds(90);
+    private static readonly TimeSpan DeadAfter = TimeSpan.FromSeconds(240);
+
+    private sealed class Room(string name)
+    {
+        public string Name { get; } = name;
+        public string Topic = "";
+        public string TopicBy = "";
+        public string TopicAt = "";
+        /// <summary>Gefaltete Nicks mit Schreibweise und Rangmodi.</summary>
+        public readonly Dictionary<string, (string Nick, string Modes)> Members = [];
+    }
+
+    private readonly object _gate = new();
+    private readonly NetworkConfig _config;
+    private readonly ChannelStore _store;
+    private readonly string _id;
+    private readonly List<ClientConnection> _clients = [];
+    private readonly Dictionary<string, Room> _rooms = [];
+    private readonly Dictionary<string, string> _wanted = [];
+    private readonly HashSet<string> _parted = [];
+    private readonly Dictionary<string, string> _keys = [];
+    /// <summary>Die Numerics 001 bis 005 ohne Absender und Empfänger.</summary>
+    private readonly List<(string Command, string Text)> _welcome = [];
+    private ServerFeatures _features = new();
+    private Channel<string>? _queue;
+    private bool _registered;
+    private int _nickAttempts;
+
+    public Network(string user, NetworkConfig config, ChannelStore store)
+    {
+        _config = config;
+        _store = store;
+        _id = $"{user}/{config.Name}".ToLowerInvariant();
+        Nick = config.Nick;
+        var saved = store.Load(_id);
+        foreach (var channel in saved.Parted) _parted.Add(channel);
+        foreach (var channel in config.Channels.Where(c => !_parted.Contains(_features.Fold(c)))) _wanted[channel] = "";
+        foreach (var (channel, key) in saved.Joined) _wanted[channel] = key;
+    }
+
+    public string Nick { get; private set; }
+    private string _userHost = "";
+    private string Self => _userHost.Length > 0 ? $"{Nick}!{_userHost}" : $"{Nick}!{Nick}@{ServerName}";
+
+    // ---- Geräte ----
+
+    public void Attach(ClientConnection client)
+    {
+        lock (_gate)
+        {
+            if (_registered && _welcome.Count > 0)
+            {
+                foreach (var (command, text) in _welcome) client.Send($":{ServerName} {command} {Nick} {text}");
+            }
+            else client.Send($":{ServerName} 001 {Nick} :{T("Willkommen beim Bouncer")}");
+            client.Send($":{ServerName} 376 {Nick} :End of /MOTD command.");
+            if (!_registered) client.Notice(Nick, T("Der Bouncer ist gerade nicht mit {0} verbunden und versucht es weiter.", _config.Name));
+
+            foreach (var room in _rooms.Values) Describe(client, room);
+            _clients.Add(client);
+        }
+    }
+
+    public void Detach(ClientConnection client)
+    {
+        lock (_gate) _clients.Remove(client);
+    }
+
+    /// <summary>Beitritt, Topic und Namensliste, so wie der Server sie beim Betreten schickt.</summary>
+    private void Describe(ClientConnection client, Room room)
+    {
+        client.Send($":{Self} JOIN {room.Name}");
+        if (room.Topic.Length > 0)
+        {
+            client.Send($":{ServerName} 332 {Nick} {room.Name} :{room.Topic}");
+            if (room.TopicBy.Length > 0) client.Send($":{ServerName} 333 {Nick} {room.Name} {room.TopicBy} {room.TopicAt}");
+        }
+
+        var line = new StringBuilder();
+        foreach (var (nick, modes) in room.Members.Values)
+        {
+            var rank = _features.PrefixModes.IndexOf(modes.OrderBy(_features.PrefixModes.IndexOf).FirstOrDefault());
+            var name = rank >= 0 ? _features.PrefixSymbols[rank] + nick : nick;
+            if (line.Length > 0 && Encoding.UTF8.GetByteCount(line.ToString()) + Encoding.UTF8.GetByteCount(name) > 350) Flush();
+            line.Append(line.Length > 0 ? " " : "").Append(name);
+        }
+        if (line.Length > 0) Flush();
+        client.Send($":{ServerName} 366 {Nick} {room.Name} :End of /NAMES list.");
+
+        void Flush()
+        {
+            client.Send($":{ServerName} 353 {Nick} = {room.Name} :{line}");
+            line.Clear();
+        }
+    }
+
+    /// <summary>Eine Zeile eines Geräts für das Netz.</summary>
+    public void FromClient(ClientConnection client, IrcMessage m, string line)
+    {
+        lock (_gate)
+        {
+            if (!_registered || _queue is null)
+            {
+                client.Notice(Nick, T("Nicht gesendet: Der Bouncer ist gerade nicht mit {0} verbunden.", _config.Name));
+                return;
+            }
+
+            if (m.Command == "JOIN")
+            {
+                // Schlüssel merken, damit der Channel nach einem Neustart wieder betreten werden kann.
+                var keys = m[1].Split(',');
+                foreach (var (channel, i) in m[0].Split(',').Select((c, i) => (c, i)))
+                    if (i < keys.Length && keys[i].Length > 0) _keys[_features.Fold(channel)] = keys[i];
+            }
+
+            if (!_queue.Writer.TryWrite(line))
+            {
+                client.Notice(Nick, T("Nicht gesendet: Zu viele Zeilen warten auf den Versand."));
+                return;
+            }
+
+            // Die anderen Geräte sollen sehen, was dieses geschrieben hat. Der Server schickt es nicht zurück.
+            if (m.Command is "PRIVMSG" or "NOTICE" && m.Parameters.Count >= 2)
+                foreach (var target in m[0].Split(',', StringSplitOptions.RemoveEmptyEntries))
+                    Broadcast($":{Self} {m.Command} {target} :{m[1]}", except: client);
+        }
+    }
+
+    private void Broadcast(string line, ClientConnection? except = null)
+    {
+        foreach (var client in _clients)
+            if (client != except) client.Send(line);
+    }
+
+    private void Notice(string text)
+    {
+        lock (_gate)
+            foreach (var client in _clients) client.Notice(Nick, text);
+    }
+
+    // ---- Verbindung zum Netz ----
+
+    public async Task RunAsync(CancellationToken ct)
+    {
+        var delay = TimeSpan.FromSeconds(5);
+        while (!ct.IsCancellationRequested)
+        {
+            var started = DateTime.UtcNow;
+            try
+            {
+                await ConnectOnceAsync(ct);
+                Report(T("Der Server hat die Verbindung geschlossen."));
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or InvalidDataException or OperationCanceledException or ObjectDisposedException or ArgumentException)
+            {
+                Report(ex is OperationCanceledException ? T("Zeitüberschreitung.") : ex.Message);
+            }
+
+            lock (_gate)
+            {
+                _registered = false;
+                _queue = null;
+                _rooms.Clear();
+            }
+
+            if (DateTime.UtcNow - started > TimeSpan.FromMinutes(5)) delay = TimeSpan.FromSeconds(5);
+            try { await Task.Delay(delay, ct); }
+            catch (OperationCanceledException) { return; }
+            delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 300));
+        }
+    }
+
+    private void Report(string reason)
+    {
+        Log.Write($"{_id}: {reason}");
+        Notice(T("Verbindung zu {0} getrennt: {1}", _config.Name, reason));
+    }
+
+    private async Task ConnectOnceAsync(CancellationToken ct)
+    {
+        await using var connection = new IrcConnection();
+        using var alive = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        alive.CancelAfter(TimeSpan.FromSeconds(30));
+        await connection.ConnectAsync(_config.Host, _config.Port, _config.Tls, alive.Token);
+        alive.CancelAfter(DeadAfter);
+
+        var queue = Channel.CreateBounded<string>(QueueLimit);
+        lock (_gate)
+        {
+            _features = new();
+            _welcome.Clear();
+            _rooms.Clear();
+            _userHost = "";
+            _nickAttempts = 0;
+            _queue = queue;
+        }
+
+        Task Direct(string line) => connection.SendAsync(line, urgent: true, alive.Token);
+
+        if (_config.ServerPassword.Length > 0) await Direct($"PASS :{_config.ServerPassword}");
+        if (_config.AccountPassword.Length > 0) await Direct("CAP REQ :sasl");
+        Rename(_config.Nick);
+        await Direct($"NICK {_config.Nick}");
+        await Direct($"USER {UserName(_config.Nick)} 0 * :{(_config.RealName.Length > 0 ? _config.RealName : _config.Nick)}");
+
+        var sender = SendQueuedAsync(connection, queue.Reader, alive.Token);
+        var pinger = PingAsync(connection, alive.Token);
+        try
+        {
+            await foreach (var line in connection.ReadLinesAsync(alive.Token))
+            {
+                alive.CancelAfter(DeadAfter);
+                if (IrcMessage.Parse(line) is not { } m) continue;
+                switch (m.Command)
+                {
+                    case "PING": await Direct($"PONG :{m.Last}"); continue;
+                    case "PONG": continue;
+                    case "CAP":
+                        if (m[1].Equals("ACK", StringComparison.OrdinalIgnoreCase)) await Direct("AUTHENTICATE PLAIN");
+                        else if (m[1].Equals("NAK", StringComparison.OrdinalIgnoreCase)) await Direct("CAP END");
+                        continue;
+                    case "AUTHENTICATE" when m[0] == "+": await AuthenticateAsync(Direct); continue;
+                    case "900" or "901" or "908": continue;
+                    case "902" or "904" or "905" or "906":
+                        Log.Write($"{_id}: {T("SASL-Anmeldung abgelehnt: {0}", m.Last)}");
+                        Notice(T("SASL-Anmeldung abgelehnt: {0}", m.Last));
+                        await Direct("CAP END");
+                        continue;
+                    case "903" or "907": await Direct("CAP END"); continue;
+                    case "432" or "433" or "436" or "437" when !_registered:
+                        if (++_nickAttempts > 5) throw new IOException(T("Kein freier Nick."));
+                        var next = _config.Nick + new string('_', _nickAttempts);
+                        Rename(next);
+                        await Direct($"NICK {next}");
+                        continue;
+                }
+
+                var welcomed = false;
+                lock (_gate)
+                {
+                    Track(m);
+                    if (m.Command == "001") welcomed = true;
+                    Broadcast(line.StartsWith('@') ? line[(line.IndexOf(' ') + 1)..] : line);
+                }
+                if (welcomed)
+                {
+                    Log.Write($"{_id}: {T("verbunden")}");
+                    foreach (var command in _config.Perform) queue.Writer.TryWrite(command);
+                    lock (_gate)
+                        foreach (var (channel, key) in _wanted) queue.Writer.TryWrite(key.Length > 0 ? $"JOIN {channel} {key}" : $"JOIN {channel}");
+                }
+            }
+        }
+        finally
+        {
+            alive.Cancel();
+            await Task.WhenAll(sender, pinger);
+        }
+    }
+
+    private static string UserName(string nick)
+    {
+        var name = string.Concat(nick.Where(char.IsAsciiLetterOrDigit));
+        return name.Length > 0 ? name.ToLowerInvariant() : "user";
+    }
+
+    private async Task AuthenticateAsync(Func<string, Task> send)
+    {
+        var account = _config.Account.Length > 0 ? _config.Account : _config.Nick;
+        var secret = Convert.ToBase64String(Encoding.UTF8.GetBytes($"\0{account}\0{_config.AccountPassword}"));
+        for (var i = 0; i < secret.Length; i += 400) await send($"AUTHENTICATE {secret.Substring(i, Math.Min(400, secret.Length - i))}");
+        if (secret.Length % 400 == 0) await send("AUTHENTICATE +");
+    }
+
+    private async Task SendQueuedAsync(IrcConnection connection, ChannelReader<string> queue, CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var line in queue.ReadAllAsync(ct))
+            {
+                try { await connection.SendAsync(line, ct: ct); }
+                catch (ArgumentException ex) { Notice(T("Nicht gesendet: {0}", ex.Message)); }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or InvalidOperationException) { } // Die Leseschleife meldet die Trennung.
+    }
+
+    private static async Task PingAsync(IrcConnection connection, CancellationToken ct)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(PingAfter);
+            while (await timer.WaitForNextTickAsync(ct)) await connection.SendAsync($"PING :{ServerName}", urgent: true, ct);
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or InvalidOperationException) { }
+    }
+
+    private void Rename(string nick)
+    {
+        lock (_gate)
+        {
+            if (nick == Nick) return;
+            Broadcast($":{Self} NICK {nick}");
+            Nick = nick;
+        }
+    }
+
+    // ---- Zustand ----
+
+    private bool IsMe(string? nick) => nick is not null && _features.Same(nick, Nick);
+
+    private Room? Find(string channel) => _rooms.GetValueOrDefault(_features.Fold(channel));
+
+    /// <summary>Läuft unter <see cref="_gate"/> und vor dem Weiterreichen, damit die Geräte denselben Stand sehen.</summary>
+    private void Track(IrcMessage m)
+    {
+        var sender = m.Nick is { } nick ? _features.Fold(nick) : "";
+        if (IsMe(m.Nick) && m.IsFromUser) _userHost = m.Prefix![(m.Prefix!.IndexOf('!') + 1)..];
+        switch (m.Command)
+        {
+            case "001" or "002" or "003" or "004" or "005":
+                if (m.Command == "001")
+                {
+                    _registered = true;
+                    // Geräte, die schon warten, führen noch den alten Nick.
+                    Rename(m[0]);
+                }
+                _welcome.Add((m.Command, string.Join(' ', m.Parameters.Skip(1).Select((p, i) => i == m.Parameters.Count - 2 && (p.Contains(' ') || p.StartsWith(':')) ? ":" + p : p))));
+                if (m.Command == "005") _features.Apply(m.Parameters.Skip(1).SkipLast(1));
+                break;
+            case "JOIN":
+                if (IsMe(m.Nick))
+                {
+                    _rooms[_features.Fold(m[0])] = new(m[0]);
+                    Remember(m[0], join: true);
+                }
+                if (Find(m[0]) is { } joined) joined.Members[sender] = (m.Nick!, "");
+                break;
+            case "PART":
+                if (IsMe(m.Nick))
+                {
+                    _rooms.Remove(_features.Fold(m[0]));
+                    Remember(m[0], join: false);
+                }
+                else Find(m[0])?.Members.Remove(sender);
+                break;
+            case "KICK":
+                if (IsMe(m[1])) _rooms.Remove(_features.Fold(m[0]));
+                else Find(m[0])?.Members.Remove(_features.Fold(m[1]));
+                break;
+            case "QUIT":
+                foreach (var room in _rooms.Values) room.Members.Remove(sender);
+                break;
+            case "NICK":
+                foreach (var room in _rooms.Values)
+                    if (room.Members.Remove(sender, out var member)) room.Members[_features.Fold(m[0])] = (m[0], member.Modes);
+                if (IsMe(m.Nick)) Nick = m[0];
+                break;
+            case "MODE" when Find(m[0]) is { } channel:
+                TrackModes(channel, m);
+                break;
+            case "TOPIC" when Find(m[0]) is { } channel:
+                (channel.Topic, channel.TopicBy, channel.TopicAt) = (m[1], m.Nick ?? "", DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString());
+                break;
+            case "331" when Find(m[1]) is { } channel: channel.Topic = ""; break;
+            case "332" when Find(m[1]) is { } channel: channel.Topic = m[2]; break;
+            case "333" when Find(m[1]) is { } channel: (channel.TopicBy, channel.TopicAt) = (m[2], m[3]); break;
+            case "353" when Find(m[2]) is { } channel:
+                foreach (var entry in m[3].Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var name = entry.TrimStart([.. _features.PrefixSymbols]);
+                    var modes = string.Concat(entry[..^name.Length].Select(s => _features.PrefixModes[_features.PrefixSymbols.IndexOf(s)]));
+                    var key = _features.Fold(name);
+                    // Ohne multi-prefix nennt der Server nur den höchsten Rang, was schon bekannt ist, bleibt.
+                    var known = channel.Members.TryGetValue(key, out var old) ? old.Modes : "";
+                    channel.Members[key] = (name, string.Concat(known.Union(modes)));
+                }
+                break;
+        }
+    }
+
+    private void TrackModes(Room channel, IrcMessage m)
+    {
+        var adding = true;
+        var next = 2;
+        foreach (var mode in m[1])
+        {
+            if (mode is '+' or '-') adding = mode == '+';
+            else if (_features.ModeTakesParameter(mode, adding))
+            {
+                var parameter = m[next++];
+                if (!_features.PrefixModes.Contains(mode)) continue;
+                var key = _features.Fold(parameter);
+                if (channel.Members.TryGetValue(key, out var member))
+                    channel.Members[key] = (member.Nick, adding ? string.Concat(member.Modes.Union([mode])) : member.Modes.Replace(mode.ToString(), ""));
+            }
+        }
+    }
+
+    private void Remember(string channel, bool join)
+    {
+        var folded = _features.Fold(channel);
+        var existing = _wanted.Keys.FirstOrDefault(c => _features.Same(c, channel));
+        if (join)
+        {
+            var key = _keys.GetValueOrDefault(folded) ?? (existing is null ? "" : _wanted[existing]);
+            if (existing is not null) _wanted.Remove(existing);
+            _wanted[channel] = key;
+            _parted.Remove(folded);
+        }
+        else
+        {
+            if (existing is not null) _wanted.Remove(existing);
+            _parted.Add(folded);
+        }
+        _store.Save(_id, _wanted, _parted);
+    }
+}

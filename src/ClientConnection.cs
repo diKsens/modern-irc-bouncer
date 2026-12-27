@@ -1,0 +1,220 @@
+using System.Globalization;
+using System.Net;
+using System.Text;
+using System.Threading.Channels;
+using IrcClient.Core;
+
+namespace IrcClient.Bouncer;
+
+/// <summary>Ein Gerät, das sich am Bouncer anmeldet. Gesendet wird über eine Warteschlange, damit niemand die anderen aufhält.</summary>
+public sealed class ClientConnection(Stream stream, IPAddress remote, string fingerprint, BouncerServer server)
+{
+    private const int MaxLine = 8192;
+    private static readonly UTF8Encoding StrictUtf8 = new(false, throwOnInvalidBytes: true);
+    private const int Backlog = 20_000;
+    private static readonly TimeSpan RegistrationLimit = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan IdleLimit = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan PingAfter = TimeSpan.FromMinutes(3);
+
+    private readonly Channel<string> _outgoing = Channel.CreateBounded<string>(Backlog);
+    private readonly CancellationTokenSource _closed = new();
+    private readonly StringBuilder _sasl = new();
+    private bool _serverTime;
+    private bool _negotiating;
+    private string _pass = "";
+    private string _nick = "";
+    private string _user = "";
+    private (string Login, string Password)? _saslLogin;
+    private string _mechanism = "";
+
+    public void Send(string line)
+    {
+        if (_serverTime) line = $"@time={DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture)} {line}";
+        // Wer nicht mehr abholt, wird getrennt, statt den Speicher zu füllen.
+        if (!_outgoing.Writer.TryWrite(line)) _closed.Cancel();
+    }
+
+    public void Notice(string nick, string text) => Send($":{Network.ServerName} NOTICE {nick} :{text}");
+
+    public async Task RunAsync(CancellationToken ct)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _closed.Token);
+        var writing = WriteAsync(linked.Token);
+        Network? network = null;
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(linked.Token);
+        idle.CancelAfter(RegistrationLimit);
+        try
+        {
+            await foreach (var line in ReadAsync(idle.Token))
+            {
+                if (network is not null) idle.CancelAfter(IdleLimit);
+                if (IrcMessage.Parse(line) is not { } m) continue;
+                if (m.Command == "QUIT") break; // Nur dieses Gerät geht, der Bouncer bleibt im Netz.
+                if (m.Command == "PING") Send($":{Network.ServerName} PONG {Network.ServerName} :{m.Last}");
+                else if (m.Command == "PONG") continue;
+                else if (network is null)
+                {
+                    if (!OnRegistration(m)) continue;
+                    if (await server.LoginAsync(remote, fingerprint, _saslLogin ?? PasswordLogin(), idle.Token) is not { } found)
+                    {
+                        Send($":{Network.ServerName} 464 {_nick} :{T("Anmeldung abgelehnt. Erwartet wird nutzer/netz:passwort oder ein hinterlegtes Zertifikat.")}");
+                        break;
+                    }
+                    network = found;
+                    idle.CancelAfter(IdleLimit);
+                    network.Attach(this);
+                    _ = KeepAliveAsync(linked.Token);
+                }
+                // Anmeldebefehle danach gehören nicht ins Netz.
+                else if (m.Command is not ("PASS" or "USER" or "CAP" or "AUTHENTICATE")) network.FromClient(this, m, line);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or InvalidDataException) { }
+        finally
+        {
+            network?.Detach(this);
+            _outgoing.Writer.TryComplete();
+            // Die letzte Antwort, etwa eine Ablehnung, noch ausliefern.
+            _closed.CancelAfter(TimeSpan.FromSeconds(5));
+            await writing;
+        }
+    }
+
+    /// <returns>Ob alles für die Anmeldung da ist.</returns>
+    private bool OnRegistration(IrcMessage m)
+    {
+        var star = _nick.Length > 0 ? _nick : "*";
+        switch (m.Command)
+        {
+            case "PASS": _pass = m[0]; break;
+            case "NICK" when m[0].Length > 0: _nick = m[0]; break;
+            case "USER": _user = m[0]; break;
+            case "CAP": OnCapability(m, star); break;
+            case "AUTHENTICATE": OnAuthenticate(m[0], star); break;
+        }
+        return !_negotiating && _nick.Length > 0 && _user.Length > 0;
+    }
+
+    private void OnCapability(IrcMessage m, string nick)
+    {
+        switch (m[0].ToUpperInvariant())
+        {
+            case "LS":
+                _negotiating = true;
+                Send($":{Network.ServerName} CAP {nick} LS :sasl server-time");
+                break;
+            case "REQ":
+                _negotiating = true;
+                var wanted = m[1].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var known = wanted.All(c => c is "sasl" or "server-time");
+                if (known && wanted.Contains("server-time")) _serverTime = true;
+                Send($":{Network.ServerName} CAP {nick} {(known ? "ACK" : "NAK")} :{m[1]}");
+                break;
+            case "END": _negotiating = false; break;
+        }
+    }
+
+    private void OnAuthenticate(string argument, string nick)
+    {
+        if (_mechanism.Length == 0)
+        {
+            var mechanism = argument.ToUpperInvariant();
+            if (mechanism == "PLAIN" || (mechanism == "EXTERNAL" && fingerprint.Length > 0))
+            {
+                _mechanism = mechanism;
+                Send("AUTHENTICATE +");
+            }
+            else Send($":{Network.ServerName} 904 {nick} :SASL authentication failed");
+            return;
+        }
+
+        if (argument != "+") _sasl.Append(argument);
+        if (argument.Length == 400 && _sasl.Length < 2000) return;
+        try
+        {
+            var text = Encoding.UTF8.GetString(Convert.FromBase64String(_sasl.ToString()));
+            if (_mechanism == "EXTERNAL") _saslLogin = (text, "");
+            else
+            {
+                var parts = text.Split('\0');
+                if (parts.Length != 3) throw new FormatException();
+                _saslLogin = (parts[1], parts[2]);
+            }
+            // Ob Passwort oder Zertifikat stimmen, zeigt sich erst bei der Anmeldung. Sonst endet sie mit 464.
+            Send($":{Network.ServerName} 903 {nick} :SASL authentication successful");
+        }
+        catch (FormatException) { Send($":{Network.ServerName} 904 {nick} :SASL authentication failed"); }
+        _mechanism = "";
+        _sasl.Clear();
+    }
+
+    /// <summary>
+    /// Wie bei ZNC "nutzer/netz:passwort" als Serverpasswort, oder nutzer/netz als Benutzername und nur das Passwort.
+    /// Mit Zertifikat reicht "nutzer/netz" als Serverpasswort.
+    /// </summary>
+    private (string Login, string Password) PasswordLogin()
+    {
+        var colon = _pass.IndexOf(':');
+        if (colon > 0 && _pass.AsSpan(0, colon).Contains('/')) return (_pass[..colon], _pass[(colon + 1)..]);
+        if (fingerprint.Length > 0 && colon < 0 && _pass.Contains('/')) return (_pass, "");
+        return (_user, _pass);
+    }
+
+    private async Task KeepAliveAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(PingAfter);
+            while (await timer.WaitForNextTickAsync(ct)) Send($"PING :{Network.ServerName}");
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException) { }
+    }
+
+    private async IAsyncEnumerable<string> ReadAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        var buffer = new byte[MaxLine];
+        var filled = 0;
+        while (true)
+        {
+            var read = await stream.ReadAsync(buffer.AsMemory(filled), ct);
+            if (read == 0) yield break;
+            filled += read;
+            var start = 0;
+            int end;
+            while ((end = Array.IndexOf(buffer, (byte)'\n', start, filled - start)) >= 0)
+            {
+                var line = Decode(buffer.AsSpan(start, end - start).TrimEnd((byte)'\r'));
+                start = end + 1;
+                // Ein einzelnes CR oder NUL würde beim Weiterreichen Befehle einschleusen.
+                if (line.Length > 0 && line.AsSpan().IndexOfAny('\r', '\0') < 0) yield return line;
+            }
+            filled -= start;
+            Buffer.BlockCopy(buffer, start, buffer, 0, filled);
+            if (filled == buffer.Length) throw new InvalidDataException();
+        }
+    }
+
+    /// <summary>Manche Geräte senden noch Latin-1, deshalb der Rückfall bei ungültigem UTF-8.</summary>
+    private static string Decode(ReadOnlySpan<byte> bytes)
+    {
+        try { return StrictUtf8.GetString(bytes); }
+        catch (DecoderFallbackException) { return Encoding.Latin1.GetString(bytes); }
+    }
+
+    private async Task WriteAsync(CancellationToken ct)
+    {
+        try
+        {
+            // Nach dem Ende der Eingabe noch leeren, dafür gilt die Frist in RunAsync.
+            await foreach (var line in _outgoing.Reader.ReadAllAsync(ct))
+            {
+                await stream.WriteAsync(Encoding.UTF8.GetBytes(line + "\r\n"), ct);
+                if (_outgoing.Reader.Count == 0) await stream.FlushAsync(ct);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            _closed.Cancel();
+        }
+    }
+}

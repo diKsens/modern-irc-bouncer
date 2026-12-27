@@ -1,0 +1,9 @@
+services:
+  bouncer:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "6697:6697"
+    # Hier liegen bouncer.json, Zertifikat und die gemerkten Channels. Der Ordner muss dem Nutzer 1654 gehören.
+    volumes:
+      - ./data:/data
