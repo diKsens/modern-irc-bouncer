@@ -475,6 +475,33 @@ public sealed class ServerTests : IAsyncLifetime
         await later.Until("Eingang ist leer");
     }
 
+    [Fact]
+    public async Task Tunnels_to_a_web_server_for_previews()
+    {
+        if (Upstream is null) return;
+        var nick = "g" + Random.Shared.Next(10000, 99999);
+        Start(new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { Network(nick) } } }, tls: true);
+        var device = await Connect(tls: true);
+        await device.Send("PASS :anna/test:geheim123", "NICK a", "USER a 0 * :a");
+        await device.Until(" 001 ");
+        await device.Send("PRIVMSG *modernirc :HELLO 2");
+        await device.Until("TUNNEL ON");
+
+        using var web = new TcpListener(IPAddress.Loopback, 0);
+        web.Start();
+        await device.Send($"PRIVMSG *modernirc :RELAY TUNNEL 7 127.0.0.1 {((IPEndPoint)web.LocalEndpoint).Port}");
+        var token = (await device.Until("RELAY GO T 7")).Split(' ')[^1];
+        var tunnel = await Connect(tls: true);
+        await tunnel.Send($"RELAY {token}");
+        using var visitor = await web.AcceptTcpClientAsync(_stop.Token);
+        Assert.Equal("OK 0", await tunnel.Line());
+        await tunnel.Raw("frage"u8.ToArray());
+        var got = new byte[5];
+        await visitor.GetStream().ReadExactlyAsync(got, _stop.Token);
+        await visitor.GetStream().WriteAsync("antwort"u8.ToArray(), _stop.Token);
+        Assert.Equal("antwort", await tunnel.Bytes(7));
+    }
+
     [Theory]
     [InlineData("8.8.8.8", true)]
     [InlineData("127.0.0.1", false)]

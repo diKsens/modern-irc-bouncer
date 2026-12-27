@@ -110,7 +110,18 @@ public sealed partial class Network
     private void OnRelayCommand(ClientConnection client, string command)
     {
         var words = command.Split(' ', 6);
-        if (words.Length < 4 || _relay is not { IsEnabled: true } relay || !long.TryParse(words[2], NumberStyles.None, CultureInfo.InvariantCulture, out var number)) return;
+        if (words.Length < 4 || !long.TryParse(words[2], NumberStyles.None, CultureInfo.InvariantCulture, out var number)) return;
+        var relay = _relay;
+        // RELAY TUNNEL <Anfrage> <Host> <Port>
+        if (words[1] == "TUNNEL")
+        {
+            if (!relay.OffersTunnel || words.Length < 5 || !int.TryParse(words[4], NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port is < 1 or > 65535) return;
+            var session = new RelaySession(_user) { IsTunnel = true };
+            if (relay.Tunnel(session, words[3], port) is { } problem) Fail(client, "T", number, problem);
+            else Reply(client, $"RELAY GO T {number} {session.Token}");
+            return;
+        }
+        if (!relay.IsEnabled) return;
         switch (words[1])
         {
             // RELAY ACCEPT <Angebot> <vorhandene Bytes>

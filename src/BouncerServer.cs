@@ -29,7 +29,7 @@ public sealed class BouncerServer
     {
         _config = config;
         Devices = new DeviceStore(dataFolder);
-        Relay = new Relay(config.Dcc);
+        Relay = new Relay(config.Dcc) { OffersTunnel = config.UsesTls && config.Previews };
         var store = new ChannelStore(Path.Combine(dataFolder, "channels.json"));
         foreach (var user in config.Users)
             _users[user.Name] = (user, user.Networks.ToDictionary(n => n.Name, n => new Network(user.Name, n, store, dataFolder, Relay), StringComparer.OrdinalIgnoreCase));

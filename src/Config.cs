@@ -77,6 +77,8 @@ public sealed class BouncerConfig
 {
     public ListenConfig Listen { get; set; } = new();
     public DccConfig Dcc { get; set; } = new();
+    /// <summary>Ob Geräte Vorschauen durch den Bouncer laden dürfen.</summary>
+    public bool Previews { get; set; } = true;
     public List<UserConfig> Users { get; set; } = [];
 
     private static readonly JsonSerializerOptions Options = new()

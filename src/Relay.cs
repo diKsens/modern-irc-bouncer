@@ -75,6 +75,7 @@ public sealed class RelaySession(string user)
     /// <summary>Der Port, auf dem die Gegenseite erwartet wird, 0 wenn der Bouncer selbst verbindet.</summary>
     public int Port { get; set; }
     public string Nick { get; init; } = "";
+    public bool IsTunnel { get; init; }
     public string DccToken { get; init; } = "";
     public long Size { get; init; }
     public long StartAt { get; set; }
@@ -98,6 +99,39 @@ public sealed class Relay(DccConfig config)
     private readonly Dictionary<string, RelaySession> _sessions = [];
 
     public bool IsEnabled => config.Address.Length > 0;
+
+    /// <summary>Ob Geräte Webseiten für die Vorschau durch den Bouncer laden können. Braucht TLS zu den Geräten.</summary>
+    public bool OffersTunnel { get; init; }
+
+    private const int MaxTunnelsPerUser = 16;
+
+    /// <summary>
+    /// Eine Leitung zu einer Webseite, damit diese die Adresse des Geräts nicht sieht. Die Verschlüsselung läuft zwischen
+    /// Gerät und Webseite, der Bouncer leitet nur durch.
+    /// </summary>
+    public string? Tunnel(RelaySession session, string host, int port)
+    {
+        if (!AllowPrivatePeers && port is not (80 or 443)) return T("Die Adresse der Gegenseite ist nicht erlaubt.");
+        if (!Add(session)) return T("Es laufen schon zu viele Übertragungen.");
+        _ = RunAsync(session, async ct =>
+        {
+            // Erst nach der Namensauflösung prüfen, sonst könnte ein fremder Name ins eigene Netz zeigen.
+            var addresses = (await Dns.GetHostAddressesAsync(host, ct)).Where(a => AllowPrivatePeers || DccRequest.IsPublic(a)).ToArray();
+            if (addresses.Length == 0) throw new IOException(T("Die Adresse der Gegenseite ist nicht erlaubt."));
+            var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                await socket.ConnectAsync(addresses, port, ct);
+                return (new NetworkStream(socket, ownsSocket: true), IPAddress.None);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        });
+        return null;
+    }
 
     /// <summary>Nur für Tests auf einem einzigen Rechner.</summary>
     internal bool AllowPrivatePeers { get; set; }
@@ -235,7 +269,7 @@ public sealed class Relay(DccConfig config)
     {
         lock (_gate)
         {
-            if (_sessions.Values.Count(s => s.User == session.User) >= MaxPerUser) return false;
+            if (_sessions.Values.Count(s => s.User == session.User && s.IsTunnel == session.IsTunnel) >= (session.IsTunnel ? MaxTunnelsPerUser : MaxPerUser)) return false;
             _sessions[session.Token] = session;
             return true;
         }

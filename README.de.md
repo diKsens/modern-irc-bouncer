@@ -70,6 +70,10 @@ Trag in `bouncer.json` bei `dcc.address` die öffentliche IP des Servers ein und
 
 Mit `/msg *bouncer accept add <nick>` (oder `nick!nutzer@host`, `account:name`) nimmt der Bouncer Dateien dieses Absenders an, solange kein Gerät verbunden ist. Dafür braucht er `dcc.address`. Modern IRC Client bietet sie dir beim nächsten Verbinden an; nach dem Empfang oder nach 14 Tagen werden sie gelöscht. Einen bloßen Nick kann auch jemand anders tragen, besser ist eine Maske oder ein Konto.
 
+## Vorschau
+
+Mit TLS lädt Modern IRC Client Vorschauen über den Bouncer: Webseiten sehen dann die Adresse des Servers statt deiner. Die Verschlüsselung läuft weiter zwischen deinem Gerät und der Webseite. Erreichbar sind nur die Ports 80 und 443 und öffentliche Adressen. Mit `"previews": false` in `bouncer.json` ist das aus.
+
 ## Lizenz
 
 GPL-3.0. Der Verbindungscode stammt aus dem Client und liegt als Submodul in `client/`.

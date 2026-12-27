@@ -70,6 +70,10 @@ Set `dcc.address` in `bouncer.json` to the server's public IP and open the ports
 
 `/msg *bouncer accept add <nick>` (or `nick!user@host`, `account:name`) lets the bouncer accept files from that sender while no device is connected. It needs `dcc.address`. Modern IRC Client offers them to you on the next connect; they are deleted once received, or after 14 days. A plain nick can be taken by someone else, so prefer a mask or account.
 
+## Link previews
+
+With TLS configured, Modern IRC Client loads link previews through the bouncer, so websites see the server's address instead of yours. Encryption stays between your device and the website. Only ports 80 and 443 and public addresses are reachable. Set `"previews": false` in `bouncer.json` to turn it off.
+
 ## License
 
 GPL-3.0. The connection code comes from the client, included as a submodule in `client/`.
