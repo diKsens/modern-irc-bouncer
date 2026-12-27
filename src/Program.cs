@@ -33,9 +33,30 @@ if (args is ["fingerprint", var file])
     }
 }
 
+if (args is ["pair", var configFile, var user])
+{
+    try
+    {
+        var full = Path.GetFullPath(configFile);
+        var config = BouncerConfig.Parse(File.ReadAllText(full));
+        if (config.Users.FirstOrDefault(u => u.Name.Equals(user, StringComparison.OrdinalIgnoreCase)) is not { } found || !config.UsesTls)
+        {
+            Console.Error.WriteLine(T("Den Nutzer gibt es nicht, oder TLS fehlt."));
+            return 1;
+        }
+        Console.WriteLine(new DeviceStore(Path.GetDirectoryName(full)!).CreateCode(found.Name));
+        return 0;
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+    {
+        Console.Error.WriteLine($"{configFile}: {ex.Message}");
+        return 1;
+    }
+}
+
 if (args.Length > 1 || args is [['-', ..]])
 {
-    Console.WriteLine(T("Aufruf: modern-irc-bouncer [bouncer.json], modern-irc-bouncer hash oder modern-irc-bouncer fingerprint zertifikat.pem"));
+    Console.WriteLine(T("Aufruf: modern-irc-bouncer [bouncer.json], modern-irc-bouncer hash, fingerprint zertifikat.pem oder pair bouncer.json nutzer"));
     return 1;
 }
 

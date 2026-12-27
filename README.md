@@ -36,14 +36,20 @@ Upstream passwords are stored in `bouncer.json` as plain text, because the bounc
 
 Add one server entry per network in your client, pointing at the bouncer, with TLS. Server password: `user/network:password` (as with ZNC). SASL PLAIN with `user/network` as the account works too.
 
-## Client certificate
+## Pair a device
+
+`docker compose exec bouncer dotnet /app/modern-irc-bouncer.dll pair /data/bouncer.json anna` prints a code that works once, for 10 minutes. In Modern IRC Client choose "Networks" > "Pair with a bouncer" and enter address, port and code. The client creates its certificate and adds one entry per network. No password is needed.
+
+From a connected client: `/msg *bouncer pair` (new code), `devices` (list), `revoke <name>` (lock out a lost device).
+
+## Client certificate by hand
 
 ```sh
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj /CN=my-laptop -keyout client.key -out client.pem
 openssl x509 -in client.pem -noout -fingerprint -sha256
 ```
 
-Put the fingerprint into `certificates` of your user. Then `user/network` without a password is enough (server password or SASL EXTERNAL). Remove `passwordHash` to allow certificates only. Modern IRC Client cannot send a certificate yet; that is being added.
+Put the fingerprint into `certificates` of your user. Then `user/network` without a password is enough (server password or SASL EXTERNAL). Remove `passwordHash` to allow certificates only.
 
 ## License
 

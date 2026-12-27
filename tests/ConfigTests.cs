@@ -24,6 +24,7 @@ public class ConfigTests
         BouncerConfig.Parse(Config(user));
         // Ohne TLS nur lokal.
         Assert.Throws<InvalidDataException>(() => BouncerConfig.Parse(Config(user, "\"address\": \"*\"")));
+        // Ohne Passwort geht es nur mit TLS.
         Assert.Throws<InvalidDataException>(() => BouncerConfig.Parse(Config("\"name\": \"anna\"")));
         Assert.Throws<InvalidDataException>(() => BouncerConfig.Parse(Config(user.Replace("anna", "an/na"))));
         // Zertifikate brauchen TLS.

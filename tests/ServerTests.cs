@@ -14,7 +14,7 @@ public sealed class ServerTests : IAsyncLifetime
     private static readonly string? Upstream = Environment.GetEnvironmentVariable("IRC_TEST_SERVER");
     private readonly string _folder = Directory.CreateTempSubdirectory("bnc").FullName;
     private readonly CancellationTokenSource _stop = new(TimeSpan.FromSeconds(60));
-    private readonly List<Device> _devices = [];
+    private readonly List<Peer> _devices = [];
     private Task _running = Task.CompletedTask;
     private BouncerServer? _server;
 
@@ -54,7 +54,7 @@ public sealed class ServerTests : IAsyncLifetime
         return new { name = "test", host, port, tls = false, nick, channels };
     }
 
-    private async Task<Device> Connect(X509Certificate2? certificate = null, bool tls = false)
+    private async Task<Peer> Connect(X509Certificate2? certificate = null, bool tls = false)
     {
         var tcp = new TcpClient();
         await tcp.ConnectAsync("127.0.0.1", _server!.Port, _stop.Token);
@@ -70,12 +70,12 @@ public sealed class ServerTests : IAsyncLifetime
             }, _stop.Token);
             stream = secure;
         }
-        var device = new Device(tcp, stream, _stop.Token);
+        var device = new Peer(tcp, stream, _stop.Token);
         _devices.Add(device);
         return device;
     }
 
-    private async Task<Device> Login(string password)
+    private async Task<Peer> Login(string password)
     {
         var device = await Connect();
         await device.Send($"PASS :{password}", "NICK egal", "USER egal 0 * :egal");
@@ -165,7 +165,48 @@ public sealed class ServerTests : IAsyncLifetime
         await stranger.Until(" 464 ");
     }
 
-    private sealed class Device(TcpClient tcp, Stream stream, CancellationToken ct) : IDisposable
+    [Fact]
+    public async Task Pairs_a_device_once_and_can_revoke_it()
+    {
+        if (Upstream is null) return;
+        using var mine = NewCertificate();
+        using var thief = NewCertificate();
+        var nick = "b" + Random.Shared.Next(10000, 99999);
+        Start(new[] { new { name = "anna", networks = new[] { Network(nick) } } }, tls: true);
+        var code = _server!.Devices.CreateCode("anna");
+
+        var pairing = await Connect(mine, tls: true);
+        await pairing.Send($"PAIR {code.ToLowerInvariant()} :Mein Laptop");
+        Assert.EndsWith($"PAIRED anna test {nick}", await pairing.Until("PAIRED"));
+
+        // Ein Code gilt nur einmal.
+        var again = await Connect(thief, tls: true);
+        await again.Send($"PAIR {code} :x");
+        await again.Until(" 464 ");
+
+        var device = await Connect(mine, tls: true);
+        await device.Send("CAP REQ :sasl", "NICK a", "USER a 0 * :a", "AUTHENTICATE EXTERNAL");
+        await device.Until("AUTHENTICATE +");
+        await device.Send("AUTHENTICATE " + Convert.ToBase64String("anna/test"u8.ToArray()), "CAP END");
+        await device.Until(" 001 ");
+        await device.Send("PRIVMSG *bouncer :devices");
+        await device.Until("MeinLaptop");
+        await device.Send("PRIVMSG *bouncer :revoke meinlaptop");
+        await Assert.ThrowsAnyAsync<IOException>(() => device.Until("nie"));
+
+        var after = await Connect(mine, tls: true);
+        await after.Send("PASS :anna/test", "NICK a", "USER a 0 * :a");
+        await after.Until(" 464 ");
+    }
+
+    private static X509Certificate2 NewCertificate()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var made = new CertificateRequest("CN=test", key, HashAlgorithmName.SHA256).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        return X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pkcs12), null);
+    }
+
+    private sealed class Peer(TcpClient tcp, Stream stream, CancellationToken ct) : IDisposable
     {
         private readonly StreamReader _reader = new(stream, Encoding.UTF8);
 

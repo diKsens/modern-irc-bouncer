@@ -494,4 +494,6 @@ solution-config.props
 data/
 bouncer.json
 channels.json
+devices.json
+pairing.json
 *.pem

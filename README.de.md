@@ -36,14 +36,20 @@ Die Passwörter für die Netze stehen im Klartext in `bouncer.json`, weil der Bo
 
 Im Client pro Netz einen Servereintrag mit der Adresse des Bouncers und TLS anlegen. Serverpasswort: `nutzer/netz:passwort` (wie bei ZNC). SASL PLAIN mit `nutzer/netz` als Konto geht auch.
 
-## Client-Zertifikat
+## Gerät koppeln
+
+`docker compose exec bouncer dotnet /app/modern-irc-bouncer.dll pair /data/bouncer.json anna` gibt einen Code aus, der einmal und 10 Minuten lang gilt. Im Modern IRC Client unter „Netze“ > „Mit Bouncer koppeln“ Adresse, Port und Code eingeben. Der Client erzeugt sein Zertifikat und legt pro Netz einen Eintrag an. Ein Passwort braucht es nicht.
+
+Aus einem verbundenen Client: `/msg *bouncer pair` (neuer Code), `devices` (Liste), `revoke <name>` (verlorenes Gerät sperren).
+
+## Client-Zertifikat von Hand
 
 ```sh
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj /CN=mein-laptop -keyout client.key -out client.pem
 openssl x509 -in client.pem -noout -fingerprint -sha256
 ```
 
-Den Fingerabdruck beim Nutzer unter `certificates` eintragen. Dann reicht `nutzer/netz` ohne Passwort (Serverpasswort oder SASL EXTERNAL). Ohne `passwordHash` geht nur noch das Zertifikat. Modern IRC Client kann noch kein Zertifikat senden, das kommt gerade dazu.
+Den Fingerabdruck beim Nutzer unter `certificates` eintragen. Dann reicht `nutzer/netz` ohne Passwort (Serverpasswort oder SASL EXTERNAL). Ohne `passwordHash` geht nur noch das Zertifikat.
 
 ## Lizenz
 

@@ -23,16 +23,29 @@ public sealed class BouncerServer
     private readonly TcpListener _listener;
     private SslStreamCertificateContext? _certificate;
     private DateTime _certificateTime;
+    private readonly HashSet<ClientConnection> _sessions = [];
 
     public BouncerServer(BouncerConfig config, string dataFolder)
     {
         _config = config;
+        Devices = new DeviceStore(dataFolder);
         var store = new ChannelStore(Path.Combine(dataFolder, "channels.json"));
         foreach (var user in config.Users)
             _users[user.Name] = (user, user.Networks.ToDictionary(n => n.Name, n => new Network(user.Name, n, store), StringComparer.OrdinalIgnoreCase));
         if (config.UsesTls) LoadCertificate(); // Fehler gleich beim Start zeigen.
         _listener = new TcpListener(config.ListenAddress, config.Listen.Port);
         if (config.Listen.Address == "*") _listener.Server.DualMode = true;
+    }
+
+    public DeviceStore Devices { get; }
+
+    public bool UsesTls => _config.UsesTls;
+
+    /// <summary>Trennt alle Verbindungen eines gesperrten Geräts, außer es hat sich mit Passwort angemeldet und kein Zertifikat gezeigt.</summary>
+    public void Disconnect(string fingerprint)
+    {
+        lock (_sessions)
+            foreach (var session in _sessions.Where(s => s.Fingerprint == fingerprint)) session.Close();
     }
 
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
@@ -87,10 +100,20 @@ public sealed class BouncerServer
                     }, limit.Token);
                     if (tls.RemoteCertificate is X509Certificate2 shown) fingerprint = shown.GetCertHashString(HashAlgorithmName.SHA256);
                 }
-                await using (stream) await new ClientConnection(stream, remote, fingerprint, this).RunAsync(ct);
+                await using (stream)
+                {
+                    var session = new ClientConnection(stream, remote, fingerprint, this);
+                    lock (_sessions) _sessions.Add(session);
+                    try { await session.RunAsync(ct); }
+                    finally
+                    {
+                        lock (_sessions) _sessions.Remove(session);
+                    }
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or OperationCanceledException or ObjectDisposedException) { }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Text.Json.JsonException) { Log.Write(ex.Message); }
         finally { _connections.Release(); }
     }
 
@@ -133,12 +156,12 @@ public sealed class BouncerServer
 
     /// <summary>Ein hinterlegtes Zertifikat ersetzt das Passwort.</summary>
     /// <param name="login">Nutzer und Netz als "nutzer/netz" und das Passwort, beides darf bei einem Zertifikat leer sein.</param>
-    /// <returns>Das gewünschte Netz oder null bei falscher Anmeldung.</returns>
-    public async Task<Network?> LoginAsync(IPAddress remote, string fingerprint, (string Login, string Password) login, CancellationToken ct)
+    /// <returns>Nutzer und Netz oder null bei falscher Anmeldung.</returns>
+    public async Task<(string User, Network Network)?> LoginAsync(IPAddress remote, string fingerprint, (string Login, string Password) login, CancellationToken ct)
     {
         // "nutzer/netz@gerät": Der Gerätename ist wie bei soju erlaubt und wird noch nicht gebraucht.
         var parts = login.Login.Split('@')[0].Split('/', 2);
-        var owners = fingerprint.Length == 0 ? [] : _users.Values.Where(u => u.User.Certificates.Any(c => BouncerConfig.Fingerprint(c) == fingerprint)).ToList();
+        var owners = fingerprint.Length == 0 ? [] : _users.Values.Where(u => u.User.Certificates.Any(c => BouncerConfig.Fingerprint(c) == fingerprint) || Devices.Knows(u.User.Name, fingerprint)).ToList();
         if (IsBlocked(remote)) return null;
 
         var user = owners.FirstOrDefault(u => u.User.Name.Equals(parts[0], StringComparison.OrdinalIgnoreCase));
@@ -148,19 +171,37 @@ public sealed class BouncerServer
 
         if (user.User is null)
         {
-            lock (_failures)
-            {
-                var count = _failures.TryGetValue(remote, out var entry) ? entry.Failures : 0;
-                _failures[remote] = (count + 1, DateTime.UtcNow);
-            }
-            Log.Write(T("Falsche Anmeldung von {0}", remote));
+            Failed(remote);
             return null;
         }
 
         var name = parts.Length > 1 ? parts[1] : user.Networks.ContainsKey(parts[0]) ? parts[0] : "";
         var network = name.Length > 0 ? user.Networks.GetValueOrDefault(name) : user.Networks.Count == 1 ? user.Networks.Values.First() : null;
         if (network is null) Log.Write(T("{0}: unbekanntes Netz von {1}", user.User.Name, remote));
-        return network;
+        return network is null ? null : (user.User.Name, network);
+    }
+
+    /// <returns>Nutzer und seine Netze mit Nick, oder null bei einem falschen Code.</returns>
+    public (string User, IReadOnlyList<(string Network, string Nick)> Networks)? Pair(IPAddress remote, string fingerprint, string code, string name)
+    {
+        if (IsBlocked(remote)) return null;
+        if (fingerprint.Length == 0 || Devices.Pair(code, fingerprint, name) is not { } owner || !_users.TryGetValue(owner, out var user))
+        {
+            Failed(remote);
+            return null;
+        }
+        Log.Write(T("{0}: neues Gerät gekoppelt von {1}", user.User.Name, remote));
+        return (user.User.Name, user.User.Networks.Select(n => (n.Name, n.Nick)).ToList());
+    }
+
+    private void Failed(IPAddress remote)
+    {
+        lock (_failures)
+        {
+            var count = _failures.TryGetValue(remote, out var entry) ? entry.Failures : 0;
+            _failures[remote] = (count + 1, DateTime.UtcNow);
+        }
+        Log.Write(T("Falsche Anmeldung von {0}", remote));
     }
 
     private async Task<(UserConfig User, Dictionary<string, Network> Networks)> CheckPasswordAsync(IPAddress remote, string name, string password, CancellationToken ct)

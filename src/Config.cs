@@ -74,7 +74,8 @@ public sealed class BouncerConfig
         Unique(Users.Select(u => u.Name));
         foreach (var user in Users)
         {
-            if (user.PasswordHash.Length == 0 && user.Certificates.Count == 0) throw Wrong(T("{0}: passwordHash oder certificates fehlt.", user.Name));
+            // Ohne beides geht nur das Koppeln, und das braucht TLS.
+            if (user.PasswordHash.Length == 0 && user.Certificates.Count == 0 && !UsesTls) throw Wrong(T("{0}: passwordHash fehlt. Ohne Passwort geht es nur mit TLS, per Koppeln oder certificates.", user.Name));
             if (user.PasswordHash.Length > 0 && !Passwords.IsHash(user.PasswordHash)) throw Wrong(T("{0}: passwordHash ist ungültig. Erzeugen mit: modern-irc-bouncer hash", user.Name));
             if (user.Certificates.Count > 0 && !UsesTls) throw Wrong(T("{0}: Zertifikate gehen nur mit TLS.", user.Name));
             if (user.Certificates.Any(c => Fingerprint(c).Length != 64 || !Fingerprint(c).All(char.IsAsciiHexDigit)))

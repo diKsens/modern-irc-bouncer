@@ -26,6 +26,11 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
     private string _user = "";
     private (string Login, string Password)? _saslLogin;
     private string _mechanism = "";
+    private string _account = "";
+
+    public string Fingerprint => fingerprint;
+
+    public void Close() => _closed.Cancel();
 
     public void Send(string line)
     {
@@ -54,18 +59,28 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
                 else if (m.Command == "PONG") continue;
                 else if (network is null)
                 {
+                    if (m.Command == "PAIR")
+                    {
+                        OnPair(m);
+                        break;
+                    }
                     if (!OnRegistration(m)) continue;
                     if (await server.LoginAsync(remote, fingerprint, _saslLogin ?? PasswordLogin(), idle.Token) is not { } found)
                     {
                         Send($":{Network.ServerName} 464 {_nick} :{T("Anmeldung abgelehnt. Erwartet wird nutzer/netz:passwort oder ein hinterlegtes Zertifikat.")}");
                         break;
                     }
-                    network = found;
+                    (_account, network) = found;
                     idle.CancelAfter(IdleLimit);
                     network.Attach(this);
                     _ = KeepAliveAsync(linked.Token);
                 }
                 // Anmeldebefehle danach gehören nicht ins Netz.
+                else if (m.Command == "PRIVMSG" && m[0].Equals(Commands.Target, StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var answer in Commands.Run(server, _account, fingerprint, m[1]))
+                        Send($":{Commands.Target}!bouncer@{Network.ServerName} NOTICE {network.Nick} :{answer}");
+                }
                 else if (m.Command is not ("PASS" or "USER" or "CAP" or "AUTHENTICATE")) network.FromClient(this, m, line);
             }
         }
@@ -78,6 +93,18 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
             _closed.CancelAfter(TimeSpan.FromSeconds(5));
             await writing;
         }
+    }
+
+    /// <summary>"PAIR code :gerätename" vor der Anmeldung. Das Gerät zeigt dabei das Zertifikat, das es künftig benutzt.</summary>
+    private void OnPair(IrcMessage m)
+    {
+        if (server.Pair(remote, fingerprint, m[0], m[1]) is not { } paired)
+        {
+            Send($":{Network.ServerName} 464 * :{T("Der Code ist falsch oder abgelaufen.")}");
+            return;
+        }
+        foreach (var (name, nick) in paired.Networks) Send($":{Network.ServerName} PAIRED {paired.User} {name} {nick}");
+        Send($":{Network.ServerName} PAIRED {paired.User}");
     }
 
     /// <returns>Ob alles für die Anmeldung da ist.</returns>
