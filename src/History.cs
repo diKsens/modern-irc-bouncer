@@ -88,6 +88,7 @@ public sealed partial class Network
             Reply(client, "RELAY ON");
             OfferStored(client);
         }
+        if (verb == "HELLO" && words.Length == 2 && words[1] == "2" && !client.IsScript) Reply(client, "ADMIN ON 1");
         if (verb == "HELLO" && words.Length == 2 && words[1] == "2" && _relay.OffersTunnel)
         {
             Reply(client, "TUNNEL ON");

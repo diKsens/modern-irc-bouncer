@@ -85,6 +85,12 @@ The bouncer logs in by itself: with SASL (`account`, `accountPassword`) or, wher
 
 The service has to grant you that right for the channel. `accountPassword` is stored in plain text in `bouncer.json`, so only the bouncer should be able to read the file. In Modern IRC Client, leave “After connecting” empty for the bouncer entry, otherwise every device logs in as well.
 
+## Managing without a restart
+
+The bouncer picks up changes to `bouncer.json`, including those made by `adduser`, within a few seconds. Only the affected networks reconnect. `listen`, `dcc`, `ident` and `previews` apply after a restart; a broken file changes nothing.
+
+Modern IRC Client can also manage networks, channels, auto-op, away, fallback servers (`fallbacks`), devices and scripts. Each user only sees their own networks, and the bouncer never hands out passwords. When the server address changes they have to be entered again. Doing this rewrites `bouncer.json` (without comments, the previous version is kept as `.bak`). Anyone who can log in can point the bouncer at any server address, so only give accounts to people you trust.
+
 ## Ident
 
 Without ident a network shows the user name with a tilde (`~anna`). With `"ident": { "port": 113 }` in `bouncer.json`, the port mapping `113:113` in `compose.yml` and TCP port 113 open in the firewall, the bouncer answers the network's query. It names the user only for its own connections and only to the server at the other end; everyone else gets no answer. Outside Docker, port 113 needs the right to open low ports.

@@ -21,6 +21,7 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
 
     private readonly Channel<string> _outgoing = Channel.CreateBounded<string>(Backlog);
     private readonly CancellationTokenSource _closed = new();
+    private readonly CancellationTokenSource _leaving = new();
     private readonly StringBuilder _sasl = new();
     private readonly HashSet<string> _caps = new(StringComparer.Ordinal);
     private bool _negotiating;
@@ -49,6 +50,14 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
 
     public void Close() => _closed.Cancel();
 
+    /// <summary>Trennt, liefert aber noch aus, was schon unterwegs ist.</summary>
+    public void Leave() => _leaving.Cancel();
+
+    public string Account => _account;
+    /// <summary>Eine Verwaltungsanfrage, die in Stücken ankommt.</summary>
+    internal BouncerServer.AdminBuffer AdminRequest { get; } = new();
+    public Network? Network { get; private set; }
+
     /// <param name="time">Wann die Nachricht kam, ohne Angabe jetzt.</param>
     public void Send(string line, DateTimeOffset? time = null, IReadOnlyList<string>? tags = null)
     {
@@ -67,7 +76,7 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _closed.Token);
         var writing = WriteAsync(linked.Token);
         Network? network = null;
-        using var idle = CancellationTokenSource.CreateLinkedTokenSource(linked.Token);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(linked.Token, _leaving.Token);
         idle.CancelAfter(RegistrationLimit);
         try
         {
@@ -84,7 +93,7 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
                     {
                         if (!OnRegistration(m)) continue;
                         if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(_pass), Encoding.UTF8.GetBytes(own.Secret))) break;
-                        network = own.Network;
+                        network = Network = own.Network;
                         idle.CancelAfter(IdleLimit);
                         network.Attach(this);
                         _ = KeepAliveAsync(linked.Token);
@@ -110,6 +119,7 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
                             break;
                         }
                         (_account, network) = found;
+                        Network = network;
                         // Das Zertifikat kennt das Gerät am besten, sonst der Name aus "nutzer/netz@gerät".
                         var at = login.Login.IndexOf('@');
                         DeviceId = fingerprint.Length > 0 ? fingerprint : at >= 0 ? "@" + login.Login[(at + 1)..].ToLowerInvariant() : "";
@@ -119,6 +129,11 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
                     }
                 }
                 // Anmeldebefehle danach gehören nicht ins Netz.
+                else if (m.Command == "PRIVMSG" && m[0].Equals(Bouncer.Network.Module, StringComparison.OrdinalIgnoreCase) && m[1].StartsWith("ADMIN ", StringComparison.Ordinal))
+                {
+                    // Skripte dürfen nichts verwalten.
+                    if (!IsScript) server.Admin(this, network, m[1]);
+                }
                 else if (m.Command == "PRIVMSG" && m[0].Equals(Commands.Target, StringComparison.OrdinalIgnoreCase) && !IsScript)
                 {
                     foreach (var answer in Commands.Run(server, _account, network, fingerprint, m[1]))

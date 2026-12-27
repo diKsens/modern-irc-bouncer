@@ -111,6 +111,7 @@ BouncerServer server;
 try
 {
     server = new BouncerServer(BouncerConfig.Parse(File.ReadAllText(path)), Path.GetDirectoryName(path)!);
+    server.ConfigPath = path;
     server.Start();
 }
 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException

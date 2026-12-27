@@ -31,12 +31,13 @@ public sealed partial class Network
     internal static string? RawLine(string text) => RawCommand().Match(text) is { Success: true } match ? match.Groups[1].Value : null;
 
     /// <summary>Wie im Client, in einem Durchgang, damit ein Passwort wie "a$me" unverändert bleibt.</summary>
-    private string Fill(string text, string channel = "") => Placeholder().Replace(text, m => m.Value switch
+    /// <param name="secrets">Ohne sie bleibt $passwort leer, etwa in opText, den jedes Gerät ändern darf.</param>
+    private string Fill(string text, string channel = "", bool secrets = true) => Placeholder().Replace(text, m => m.Value switch
     {
         "$me" => Nick,
         "$chan" => channel,
         "$konto" => _config.Account.Length > 0 ? _config.Account : _config.Nick,
-        "$passwort" => _config.AccountPassword,
+        "$passwort" => secrets ? _config.AccountPassword : "",
         _ => _config.Account.Length > 0 ? _config.Account + (m.Value.EndsWith(' ') ? " " : "") : "",
     });
 
@@ -128,7 +129,7 @@ public sealed partial class Network
                     while (times.TryPeek(out var first) && DateTime.UtcNow - first > OpWindow) times.Dequeue();
                     if (times.Count >= MaxOpRequests) break;
                     times.Enqueue(DateTime.UtcNow);
-                    Post($"PRIVMSG {_config.OpService} :{Fill(_config.OpText, room.Name)}");
+                    Post($"PRIVMSG {_config.OpService} :{Fill(_config.OpText, room.Name, secrets: false)}");
                 }
             }
         }

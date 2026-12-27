@@ -242,6 +242,79 @@ public sealed class ServerTests : IAsyncLifetime
         Assert.EndsWith("NO-USER", _server.Ident.Reply(IPAddress.Parse("192.0.2.1"), $"{local}, {port}")!);
     }
 
+    private static async Task<JsonElement> Admin_(Peer device, string id, object request)
+    {
+        var json = JsonSerializer.Serialize(request);
+        // In zwei Stücken, so wie lange Anfragen ankommen.
+        var half = json.Length / 2;
+        await device.Send($"PRIVMSG *modernirc :ADMIN {id} 1 {json[..half]}", $"PRIVMSG *modernirc :ADMIN {id} 0 {json[half..]}");
+        var answer = new StringBuilder();
+        while (true)
+        {
+            var line = await device.Until($"ADMIN {id} ");
+            var parts = line[line.IndexOf($"ADMIN {id} ", StringComparison.Ordinal)..].Split(' ', 4);
+            answer.Append(parts[3]);
+            if (parts[2] == "0") return JsonDocument.Parse(answer.ToString()).RootElement.Clone();
+        }
+    }
+
+    [Fact]
+    public async Task Networks_are_managed_while_the_bouncer_runs()
+    {
+        if (Upstream is null) return;
+        var (nick, channel) = ("v" + Random.Shared.Next(10000, 99999), "#v" + Random.Shared.Next(10000, 99999));
+        var (host, port) = (Upstream.Split(':')[0], int.Parse(Upstream.Split(':')[1]));
+        var first = new { name = "test", host, port, tls = false, nick, accountPassword = "geheim-netz" };
+        var users = new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { first } } };
+        Start(users, tls: false);
+        var path = Path.Combine(_folder, "bouncer.json");
+        File.WriteAllText(path, "// Kommentar\n" + JsonSerializer.Serialize(new { listen = new { address = "127.0.0.1", port = 1 }, users }));
+        _server!.ConfigPath = path;
+
+        var peer = await Plain(Upstream);
+        await peer.Send($"NICK p{nick}", "USER p 0 * :p", $"JOIN {channel}");
+        await peer.Until(" 366 ");
+
+        var device = await Login("anna/test:geheim123");
+        await device.Send("PRIVMSG *modernirc :HELLO 2");
+        await device.Until("ADMIN ON 1");
+        var got = await Admin_(device, "1", new { op = "get" });
+        Assert.True(got.GetProperty("networks")[0].GetProperty("hasAccountPassword").GetBoolean());
+        Assert.DoesNotContain("geheim-netz", got.ToString());
+
+        // Ein zweites Netz kommt dazu, ohne Neustart.
+        var two = "w" + nick;
+        Assert.True((await Admin_(device, "2", new { op = "addNetwork", network = "zwei", host, port, tls = false, nick = two })).GetProperty("ok").GetBoolean());
+        Assert.True((await Admin_(device, "3", new { op = "join", network = "zwei", channel })).GetProperty("ok").GetBoolean());
+        await peer.Until($":{two}!");
+        Assert.False((await Admin_(device, "4", new { op = "addNetwork", network = "zwei", host, port, nick = two })).GetProperty("ok").GetBoolean());
+        Assert.False((await Admin_(device, "5", new { op = "setNetwork", network = "zwei", host = "" })).GetProperty("ok").GetBoolean());
+        Assert.False((await Admin_(device, "6", new { op = "join", network = "fremd", channel })).GetProperty("ok").GetBoolean());
+
+        // Umbenennen und auf einen anderen Server zeigen: Channels ziehen mit, das Passwort nicht.
+        Assert.True((await Admin_(device, "7", new { op = "setNetwork", network = "zwei", newName = "drei" })).GetProperty("ok").GetBoolean());
+        await peer.Until($"JOIN ");
+        got = await Admin_(device, "8", new { op = "get" });
+        var third = got.GetProperty("networks").EnumerateArray().Single(n => n.GetProperty("name").GetString() == "drei");
+        Assert.Equal(channel, third.GetProperty("channels")[0].GetProperty("name").GetString());
+        var moved = await Admin_(device, "9", new { op = "setNetwork", network = "test", host = "localhost", autoOp = new[] { channel } });
+        Assert.True(moved.GetProperty("ok").GetBoolean());
+        got = await Admin_(device, "10", new { op = "get" });
+        var changed = got.GetProperty("networks").EnumerateArray().Single(n => n.GetProperty("name").GetString() == "test");
+        Assert.False(changed.GetProperty("hasAccountPassword").GetBoolean());
+        Assert.Equal("localhost", changed.GetProperty("host").GetString());
+        Assert.DoesNotContain("geheim-netz", File.ReadAllText(path));
+
+        Assert.True((await Admin_(device, "11", new { op = "removeNetwork", network = "drei" })).GetProperty("ok").GetBoolean());
+        await peer.Until(" QUIT ");
+
+        // Was von außen in die Datei kommt, gilt nach wenigen Sekunden.
+        Admin.AddUser(path, "bert", "test", $"{host}:{port}", "b" + nick, "geheim456");
+        await Task.Delay(3000, _stop.Token);
+        var bert = await Login("bert/test:geheim456");
+        await bert.Until(" 001 ");
+    }
+
     private static object Network(string nick, params string[] channels)
     {
         var (host, port) = (Upstream!.Split(':')[0], int.Parse(Upstream.Split(':')[1]));
