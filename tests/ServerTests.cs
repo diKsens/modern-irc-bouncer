@@ -377,6 +377,76 @@ public sealed class ServerTests : IAsyncLifetime
         Assert.DoesNotContain("geheim", seen.ToString());
     }
 
+    [Fact]
+    public async Task Networks_of_one_user_never_reach_the_data_of_another()
+    {
+        object Net(string name) => new { name, host = "127.0.0.1", port = 1, tls = false, nick = "n" };
+        var users = new[]
+        {
+            new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { Net("test") } },
+            new { name = "anna_b", passwordHash = Passwords.Hash("geheim456"), networks = new[] { Net("priv"), Net("alt") } },
+        };
+        Start(users, tls: false);
+        var config = Path.Combine(_folder, "bouncer.json");
+        File.WriteAllText(config, JsonSerializer.Serialize(new { listen = new { address = "127.0.0.1", port = 6697 }, users, dcc = new { address = "" } }));
+        _server!.ConfigPath = config;
+        var theirs = Storage.Folder(_folder, "anna_b", "priv");
+        var written = File.GetLastWriteTimeUtc(Path.Combine(theirs, "archive.db"));
+
+        var device = await Login("anna/test:geheim123");
+        async Task Say(string command, string expected)
+        {
+            await device.Send("PRIVMSG *bouncer :" + command);
+            while (!(await device.Until("*bouncer!")).Contains(expected)) { }
+        }
+        await Say("addnetwork b_priv irc.invalid 6667", "ohne TLS");
+        Assert.NotEqual(theirs, Storage.Folder(_folder, "anna", "b_priv"));
+        await Say("addnetwork .. irc.invalid", "geht nicht");
+        await Say("rename .", "geht nicht");
+        await Say("delnetwork b_priv", "entfernt");
+        // Die Daten des entfernten Netzes werden beim Umbenennen nicht überschrieben.
+        await Say("rename b_priv", "früheren Netzes");
+        Assert.Equal(written, File.GetLastWriteTimeUtc(Path.Combine(theirs, "archive.db")));
+    }
+
+    [Fact]
+    public async Task Empty_list_entries_are_refused()
+    {
+        foreach (var list in (string[])["autoOp", "fallbacks", "channels", "rules", "guards", "perform"])
+            Assert.Throws<InvalidDataException>(() => BouncerConfig.Parse($$"""
+                { "listen": { "address": "127.0.0.1" }, "users": [ { "name": "a", "passwordHash": "{{Passwords.Hash("geheim123")}}",
+                  "networks": [ { "name": "n", "host": "h", "nick": "n", "{{list}}": [null] } ] } ] }
+                """));
+        Assert.Throws<InvalidDataException>(() => BouncerConfig.Parse("""{ "users": [null] }"""));
+        await Task.CompletedTask;
+    }
+
+    [Fact]
+    public void Old_data_moves_to_its_new_place_unless_it_is_ambiguous()
+    {
+        var hash = Passwords.Hash("geheim123");
+        var config = BouncerConfig.Parse(JsonSerializer.Serialize(new { listen = new { address = "127.0.0.1" }, users = new[]
+        {
+            new { name = "anna", passwordHash = hash, networks = new[] { new { name = "b_priv", host = "h", nick = "n" }, new { name = "eins", host = "h", nick = "n" } } },
+            new { name = "anna_b", passwordHash = hash, networks = new[] { new { name = "priv", host = "h", nick = "n" }, new { name = "x", host = "h", nick = "n" } } },
+        } }));
+        Directory.CreateDirectory(Path.Combine(_folder, "archive"));
+        Directory.CreateDirectory(Path.Combine(_folder, "files", "anna_eins"));
+        File.WriteAllText(Path.Combine(_folder, "archive", "anna_eins.db"), "a");
+        File.WriteAllText(Path.Combine(_folder, "archive", "anna_b_priv.db"), "b");
+        File.WriteAllText(Path.Combine(_folder, "archive", "anna_b_x.db"), "x");
+
+        Storage.Migrate(config, _folder);
+
+        Assert.Equal("a", File.ReadAllText(Path.Combine(Storage.Folder(_folder, "anna", "eins"), "archive.db")));
+        Assert.True(Directory.Exists(Path.Combine(Storage.Folder(_folder, "anna", "eins"), "files")));
+        // anna/b_priv und anna_b/priv hießen früher gleich, deren Datei bekommt niemand.
+        Assert.False(File.Exists(Path.Combine(Storage.Folder(_folder, "anna", "b_priv"), "archive.db")));
+        Assert.False(File.Exists(Path.Combine(Storage.Folder(_folder, "anna_b", "priv"), "archive.db")));
+        Assert.True(File.Exists(Path.Combine(_folder, "archive", "anna_b_priv.db")));
+        Assert.Equal("x", File.ReadAllText(Path.Combine(Storage.Folder(_folder, "anna_b", "x"), "archive.db")));
+    }
+
     private async Task<Peer> Connect(X509Certificate2? certificate = null, bool tls = false)
     {
         var tcp = new TcpClient();

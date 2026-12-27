@@ -169,22 +169,18 @@ public sealed partial class BouncerServer
     private void Move(string user, Network network, string to)
     {
         var from = network.Name;
+        var (before, after) = (Storage.Folder(_dataFolder, user, from), Storage.Folder(_dataFolder, user, to));
+        // Daten eines früher entfernten Netzes dürfen beim Umbenennen nicht verloren gehen.
+        if (before != after && Directory.Exists(after))
+            throw new InvalidDataException(T("Unter diesem Namen liegen noch Daten eines früheren Netzes. Nimm einen anderen Namen."));
         Stop(network);
         _users[user].Networks.Remove(from);
-        var (before, after) = ($"{user}_{from}".ToLowerInvariant(), $"{user}_{to}".ToLowerInvariant());
         if (before != after)
         {
-            foreach (var suffix in (string[])["", "-wal", "-shm"])
-            {
-                var file = Path.Combine(_dataFolder, "archive", before + ".db" + suffix);
-                if (File.Exists(file)) File.Move(file, Path.Combine(_dataFolder, "archive", after + ".db" + suffix), overwrite: true);
-            }
-            foreach (var (source, target) in new[]
-            {
-                (Path.Combine(_dataFolder, "files", before), Path.Combine(_dataFolder, "files", after)),
-                (Path.Combine(_dataFolder, "scripts", user.ToLowerInvariant(), from.ToLowerInvariant()), Path.Combine(_dataFolder, "scripts", user.ToLowerInvariant(), to.ToLowerInvariant())),
-            })
-                if (Directory.Exists(source) && !Directory.Exists(target)) Directory.Move(source, target);
+            if (Directory.Exists(before)) Directory.Move(before, after);
+            var scripts = Path.Combine(_dataFolder, "scripts", user.ToLowerInvariant());
+            var (source, target) = (Path.Combine(scripts, from.ToLowerInvariant()), Path.Combine(scripts, to.ToLowerInvariant()));
+            if (Directory.Exists(source) && !Directory.Exists(target)) Directory.Move(source, target);
             _store.Rename($"{user}/{from}".ToLowerInvariant(), $"{user}/{to}".ToLowerInvariant());
         }
     }

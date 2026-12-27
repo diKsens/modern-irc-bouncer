@@ -134,6 +134,7 @@ public sealed partial class Network
             }
         }
         catch (OperationCanceledException) { return; } // Die nächste Verbindung beginnt von vorn.
+        catch (Exception ex) { Log.Write(ex.ToString()); } // In async void beendete er sonst den ganzen Bouncer.
         lock (_gate)
             if (ct == _connected) _opPending.Remove(key);
     }

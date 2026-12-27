@@ -121,8 +121,22 @@ public sealed class BouncerConfig
     public static BouncerConfig Parse(string json)
     {
         var config = JsonSerializer.Deserialize<BouncerConfig>(json, Options) ?? throw new InvalidDataException(T("Die Konfiguration ist leer."));
+        using (var document = JsonDocument.Parse(json, new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }))
+            NoNulls(document.RootElement, "");
         config.Check();
         return config;
+    }
+
+    /// <summary>Ein null in einer Liste oder statt eines Werts ließe den Bouncer später abstürzen. Nur "away" darf leer bleiben.</summary>
+    private static void NoNulls(JsonElement element, string name)
+    {
+        if (element.ValueKind == JsonValueKind.Null && !name.Equals("away", StringComparison.OrdinalIgnoreCase)) throw Wrong(T("{0} darf nicht leer (null) sein.", name));
+        if (element.ValueKind == JsonValueKind.Object)
+            foreach (var property in element.EnumerateObject()) NoNulls(property.Value, property.Name);
+        else if (element.ValueKind == JsonValueKind.Array)
+            foreach (var item in element.EnumerateArray())
+                if (item.ValueKind == JsonValueKind.Null) throw Wrong(T("{0} darf nicht leer (null) sein.", name));
+                else NoNulls(item, name);
     }
 
     public bool UsesTls => Listen.Certificate.Length > 0;
@@ -177,10 +191,11 @@ public sealed class BouncerConfig
     /// <summary>Namen stehen in der Anmeldung als "nutzer/netz:passwort", daher ohne diese Zeichen.</summary>
     private static void Unique(IEnumerable<string> names)
     {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Nutzer und Netze heißen auch die Ordner ihrer Daten, verglichen wird deshalb genau wie dort.
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var name in names)
-            if (name.Length == 0 || name.AsSpan().IndexOfAny("/\\:@ \r\n\0") >= 0 || !seen.Add(name))
-                throw Wrong(T("Der Name \"{0}\" ist leer, doppelt oder enthält / : @ oder Leerzeichen.", name));
+            if (name.Length is 0 or > 64 || name.EndsWith('.') || name.AsSpan().IndexOfAny("/\\:@ *?\"<>|") >= 0 || name.Any(char.IsControl) || !seen.Add(name.ToLowerInvariant()))
+                throw Wrong(T("Der Name \"{0}\" geht nicht: leer, doppelt, länger als 64 Zeichen, mit Punkt am Ende oder mit / : @ Rückstrich * ? < > | oder Leerzeichen.", name));
     }
 
     private static InvalidDataException Wrong(string message) => new(message);

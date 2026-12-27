@@ -69,7 +69,7 @@ Den Fingerabdruck beim Nutzer unter `certificates` eintragen. Dann reicht `nutze
 
 ## Archiv
 
-Nachrichten liegen je Netz in SQLite unter `data/archive/`. Wer den Server verwaltet, kann sie lesen. CTCP (auch verschlüsselte Nachrichten) und Nachrichten an oder von Diensten wie NickServ werden nicht gespeichert. Nutzen mehrere Geräte dasselbe Passwort, gib jedem einen Namen, damit der Bouncer weiß, was es verpasst hat: `nutzer/netz@handy:passwort`. Gekoppelte Geräte erkennt er am Zertifikat.
+Nachrichten liegen je Netz in SQLite unter `data/users/<nutzer>/<netz>/`. Wer den Server verwaltet, kann sie lesen. CTCP (auch verschlüsselte Nachrichten) und Nachrichten an oder von Diensten wie NickServ werden nicht gespeichert. Nutzen mehrere Geräte dasselbe Passwort, gib jedem einen Namen, damit der Bouncer weiß, was es verpasst hat: `nutzer/netz@handy:passwort`. Gekoppelte Geräte erkennt er am Zertifikat.
 
 `/msg *modernirc status`, `keep 90` (Tage, `0` alles), `exclude #channel`, `include #channel`, `off`, `on`. Ausgenommene Nachrichten bleiben 2 Tage, nur um sie deinen Geräten nachzuliefern.
 

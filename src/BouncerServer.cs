@@ -35,6 +35,7 @@ public sealed partial class BouncerServer
         Relay = new Relay(config.Dcc) { OffersTunnel = config.UsesTls && config.Previews };
         Ident = new IdentServer(config.Ident);
         _store = new ChannelStore(Path.Combine(dataFolder, "channels.json"));
+        Storage.Migrate(config, dataFolder);
         foreach (var user in config.Users)
             _users[user.Name] = (user, user.Networks.ToDictionary(n => n.Name, n => Create(user.Name, n), StringComparer.OrdinalIgnoreCase));
         if (config.UsesTls) LoadCertificate(); // Fehler gleich beim Start zeigen.

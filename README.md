@@ -69,7 +69,7 @@ Put the fingerprint into `certificates` of your user. Then `user/network` withou
 
 ## Archive
 
-Messages are stored per network in SQLite under `data/archive/`. Whoever runs the server can read them. CTCP (including encrypted messages) and messages to or from services such as NickServ are not stored. With the same password on several devices, name each one so the bouncer knows what it missed: `user/network@phone:password`. Paired devices are told apart by their certificate.
+Messages are stored per network in SQLite under `data/users/<user>/<network>/`. Whoever runs the server can read them. CTCP (including encrypted messages) and messages to or from services such as NickServ are not stored. With the same password on several devices, name each one so the bouncer knows what it missed: `user/network@phone:password`. Paired devices are told apart by their certificate.
 
 `/msg *modernirc status`, `keep 90` (days, `0` forever), `exclude #channel`, `include #channel`, `off`, `on`. Excluded messages are kept for 2 days, only to deliver them to your devices.
 
