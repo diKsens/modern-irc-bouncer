@@ -138,6 +138,46 @@ public sealed class ServerTests : IAsyncLifetime
         Assert.DoesNotContain("VERSION", seen.ToString());
     }
 
+    /// <summary>ngircd kann weder echo-message noch Zurückziehen, deshalb spielt der Test hier selbst das Netz.</summary>
+    [Fact]
+    public async Task Own_messages_carry_the_id_of_the_network_and_can_be_retracted()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var network = new { name = "test", host = "127.0.0.1", port = ((IPEndPoint)listener.LocalEndpoint).Port, tls = false, nick = "bot", channels = new[] { "#c" }, accountPassword = "",
+            rules = new[] { new { name = "NickServ", target = "NickServ", text = "IDENTIFY geheim" } } };
+        Start(new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { network } } }, tls: false);
+        using var tcp = await listener.AcceptTcpClientAsync(_stop.Token);
+        var server = new Peer(tcp, tcp.GetStream(), _stop.Token);
+        await server.Until("CAP LS");
+        await server.Send(":s CAP * LS :message-tags echo-message draft/message-redaction");
+        var request = await server.Until("CAP REQ");
+        await server.Send($":s CAP * ACK {request[request.IndexOf(':')..]}");
+        await server.Until("CAP END");
+        await server.Send(":s 001 bot :Hallo", ":s 376 bot :Ende");
+        await server.Until("JOIN #c");
+        await server.Send(":bot!b@h JOIN #c", ":s 366 bot #c :Ende");
+
+        var device = await Connect();
+        await device.Send("CAP LS 302", "PASS :anna/test:geheim123", "NICK egal", "USER egal 0 * :egal", "CAP REQ :message-tags echo-message", "CAP END");
+        await device.Until("NEW :draft/message-redaction");
+        await device.Send("CAP REQ :draft/message-redaction", "PRIVMSG #c :hallo");
+        await device.Until("ACK :draft/message-redaction");
+        await server.Until("PRIVMSG #c :hallo");
+        // Das Echo der Anmeldung darf nirgends ankommen.
+        await server.Send("@msgid=geheim :bot!b@h PRIVMSG NickServ :IDENTIFY geheim", "@msgid=abc :bot!b@h PRIVMSG #c :hallo");
+        var seen = await device.Until("PRIVMSG");
+        Assert.Contains("msgid=abc", seen);
+        Assert.EndsWith("PRIVMSG #c :hallo", seen);
+
+        await device.Send("REDACT #c abc");
+        await server.Until("REDACT #c abc");
+        await server.Send(":bot!b@h REDACT #c abc");
+        await device.Until("REDACT #c abc");
+        await device.Send("PRIVMSG *modernirc :SEARCH 1 10 * hallo");
+        Assert.EndsWith("END 1 0", await device.Until("*modernirc!"));
+    }
+
     private static object Network(string nick, params string[] channels)
     {
         var (host, port) = (Upstream!.Split(':')[0], int.Parse(Upstream.Split(':')[1]));

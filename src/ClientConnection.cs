@@ -44,6 +44,9 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
     /// <summary>Ob das Gerät DCC über das Relais abwickelt.</summary>
     public bool UsesRelay { get; set; }
 
+    /// <summary>Ob das Gerät später angebotene Fähigkeiten versteht (CAP 302).</summary>
+    public bool TakesNewCaps { get; private set; }
+
     public void Close() => _closed.Cancel();
 
     /// <param name="time">Wann die Nachricht kam, ohne Angabe jetzt.</param>
@@ -121,7 +124,8 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
                     foreach (var answer in Commands.Run(server, _account, network, fingerprint, m[1]))
                         Send($":{Commands.Target}!bouncer@{Network.ServerName} NOTICE {network.Nick} :{answer}");
                 }
-                else if (m.Command is not ("PASS" or "USER" or "CAP" or "AUTHENTICATE")) network.FromClient(this, m, line);
+                else if (m.Command == "CAP") OnCapability(m, network.Nick);
+                else if (m.Command is not ("PASS" or "USER" or "AUTHENTICATE")) network.FromClient(this, m, line);
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or InvalidDataException) { }
@@ -168,6 +172,7 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
         {
             case "LS":
                 _negotiating = true;
+                TakesNewCaps = int.TryParse(m[1], out var asked) && asked >= 302;
                 // Ab Version 302 darf hinter einer Fähigkeit ein Wert stehen.
                 var offered = string.Join(' ', (IsScript ? Caps.Scripts : Caps.Offered).Select(c => c == "sasl" && int.TryParse(m[1], out var version) && version >= 302 ? "sasl=PLAIN,EXTERNAL" : c));
                 Send($":{Network.ServerName} CAP {nick} LS :{offered}");
@@ -178,7 +183,7 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
             case "REQ":
                 _negotiating = true;
                 var wanted = m[1].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                var known = wanted.All(c => (IsScript ? Caps.Scripts : Caps.Offered).Contains(c.TrimStart('-')));
+                var known = wanted.All(c => (IsScript ? Caps.Scripts : Caps.Offered).Contains(c.TrimStart('-')) || (!IsScript && c == Caps.Redaction));
                 var answer = $":{Network.ServerName} CAP {nick} {(known ? "ACK" : "NAK")} :{m[1]}";
                 Send(answer);
                 if (!known) break;
