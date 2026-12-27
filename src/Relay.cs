@@ -114,6 +114,8 @@ public sealed class Relay(DccConfig config)
         }
     }
 
+    public long InboxLimit => config.InboxMb * 1024L * 1024;
+
     public bool Fits(long size) => config.MaxSizeMb <= 0 || size <= config.MaxSizeMb * 1024L * 1024;
 
     /// <summary>Wartet auf die Gegenseite, indem der Bouncer selbst zu ihr verbindet.</summary>
@@ -142,7 +144,68 @@ public sealed class Relay(DccConfig config)
     /// <summary>Öffnet einen Port aus dem freigegebenen Bereich für die Gegenseite.</summary>
     public string? Listen(RelaySession session)
     {
+        if (OpenPort(session, out var listener) is { } problem) return problem;
+        _ = RunAsync(session, async ct =>
+        {
+            using (listener!)
+            {
+                var tcp = await listener.AcceptTcpClientAsync(ct);
+                return (tcp.GetStream(), ((IPEndPoint)tcp.Client.RemoteEndPoint!).Address);
+            }
+        }, listener);
+        return null;
+    }
+
+    /// <summary>Der Client holt etwas ab, das beim Bouncer liegt.</summary>
+    public string? Serve(RelaySession session, Stream content)
+    {
+        if (!Add(session))
+        {
+            content.Dispose();
+            return T("Es laufen schon zu viele Übertragungen.");
+        }
+        _ = RunAsync(session, _ => Task.FromResult((content, IPAddress.None)));
+        return null;
+    }
+
+    /// <summary>Verbindet für den Bouncer selbst zur Gegenseite oder wartet auf sie, ohne Client.</summary>
+    /// <param name="announce">Nennt bei passivem DCC der Gegenseite den Port.</param>
+    public async Task<Stream> ReachAsync(RelaySession session, DccRequest request, Action<int> announce, CancellationToken ct)
+    {
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        wait.CancelAfter(PeerWait);
+        if (request.Port > 0)
+        {
+            if (!AllowPrivatePeers && !DccRequest.IsPublic(request.Address)) throw new IOException(T("Die Adresse der Gegenseite ist nicht erlaubt."));
+            var tcp = new TcpClient(request.Address.AddressFamily);
+            try
+            {
+                await tcp.ConnectAsync(request.Address, request.Port, wait.Token);
+                return tcp.GetStream();
+            }
+            catch
+            {
+                tcp.Dispose();
+                throw;
+            }
+        }
+        if (OpenPort(session, out var listener) is { } problem) throw new IOException(problem);
+        try
+        {
+            announce(session.Port);
+            return (await listener!.AcceptTcpClientAsync(wait.Token)).GetStream();
+        }
+        finally
+        {
+            listener!.Stop();
+            lock (_gate) _sessions.Remove(session.Token);
+        }
+    }
+
+    private string? OpenPort(RelaySession session, out TcpListener? opened)
+    {
         TcpListener? listener = null;
+        opened = null;
         lock (_gate)
         {
             for (var port = config.FirstPort; port <= config.LastPort && listener is null; port++)
@@ -164,14 +227,7 @@ public sealed class Relay(DccConfig config)
                 return T("Es laufen schon zu viele Übertragungen.");
             }
         }
-        _ = RunAsync(session, async ct =>
-        {
-            using (listener)
-            {
-                var tcp = await listener.AcceptTcpClientAsync(ct);
-                return (tcp.GetStream(), ((IPEndPoint)tcp.Client.RemoteEndPoint!).Address);
-            }
-        }, listener);
+        opened = listener;
         return null;
     }
 

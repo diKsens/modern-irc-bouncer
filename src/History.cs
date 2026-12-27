@@ -86,6 +86,7 @@ public sealed partial class Network
         {
             client.UsesRelay = true;
             Reply(client, "RELAY ON");
+            OfferStored(client);
         }
         if (verb == "HELLO") client.UsesModule = true;
         if (_archive is null) client.Notice(Nick, T("Es gibt kein Archiv."));

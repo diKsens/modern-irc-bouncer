@@ -52,11 +52,13 @@ public sealed partial class Network : IDisposable
     {
         _user = user;
         _relay = relay;
+        Inbox = new FileInbox(Path.Combine(dataFolder, "files", $"{user}_{config.Name}".ToLowerInvariant()));
         _archive = new Archive(Path.Combine(dataFolder, "archive", $"{user}_{config.Name}.db".ToLowerInvariant()));
         _config = config;
         _store = store;
         _id = $"{user}/{config.Name}".ToLowerInvariant();
         Nick = config.Nick;
+        _desiredNick = config.Nick;
         var saved = store.Load(_id);
         foreach (var channel in saved.Parted) _parted.Add(channel);
         foreach (var channel in config.Channels.Where(c => !_parted.Contains(_features.Fold(c)))) _wanted[channel] = "";
@@ -64,6 +66,9 @@ public sealed partial class Network : IDisposable
     }
 
     public string Nick { get; private set; }
+    public string Name => _config.Name;
+    /// <summary>Angenommene Dateien und wer welche schicken darf.</summary>
+    public FileInbox Inbox { get; }
     private string _userHost = "";
     private string Self => _userHost.Length > 0 ? $"{Nick}!{_userHost}" : $"{Nick}!{Nick}@{ServerName}";
 
@@ -87,6 +92,7 @@ public sealed partial class Network : IDisposable
             // Wer chathistory kann, holt sich das Verpasste selbst.
             if (_registered && !client.Has("draft/chathistory")) Replay(client);
             _clients.Add(client);
+            UpdateAway();
         }
     }
 
@@ -95,7 +101,9 @@ public sealed partial class Network : IDisposable
         lock (_gate)
         {
             // Wer alles Verpasste bekommen hat, hat auch alles bis jetzt gesehen.
-            if (_clients.Remove(client) && client.CaughtUp) Try(archive => archive.SetSeen(client.DeviceId, archive.LastId));
+            if (!_clients.Remove(client)) return;
+            if (client.CaughtUp) Try(archive => archive.SetSeen(client.DeviceId, archive.LastId));
+            UpdateAway();
         }
     }
 
@@ -170,6 +178,10 @@ public sealed partial class Network : IDisposable
                     if (i < keys.Length && keys[i].Length > 0) _keys[_features.Fold(channel)] = keys[i];
             }
 
+            // Was das Gerät selbst einstellt, gilt: eigene Abwesenheit und eigener Nick.
+            if (m.Command == "AWAY") (_manualAway, _autoAway) = (m[0].Length > 0, false);
+            if (m.Command == "NICK" && m[0].Length > 0) _desiredNick = m[0];
+
             var outgoing = body;
             if (_upstream.Contains("message-tags") && tags.Length > 0 && Encoding.UTF8.GetByteCount($"@{tags} {body}") <= IrcConnection.MaxLineBytes)
                 outgoing = $"@{tags} {body}";
@@ -193,6 +205,9 @@ public sealed partial class Network : IDisposable
             }
         }
     }
+
+    private static string TagValue(string tags, string name) =>
+        tags.Split(';').FirstOrDefault(t => t.StartsWith(name + "=", StringComparison.Ordinal))?[(name.Length + 1)..] ?? "";
 
     private static (string Tags, string Line) SplitTags(string line)
     {
@@ -280,6 +295,7 @@ public sealed partial class Network : IDisposable
             _nickAttempts = 0;
             _queue = queue;
             _upstream.Clear();
+            ResetCare(alive.Token);
         }
 
         Task Direct(string line) => connection.SendAsync(line, urgent: true, alive.Token);
@@ -294,6 +310,7 @@ public sealed partial class Network : IDisposable
 
         var sender = SendQueuedAsync(connection, queue.Reader, alive.Token);
         var pinger = PingAsync(connection, alive.Token);
+        var reclaimer = ReclaimNickAsync(alive.Token);
         try
         {
             await foreach (var line in connection.ReadLinesAsync(alive.Token))
@@ -329,11 +346,17 @@ public sealed partial class Network : IDisposable
                 var welcomed = false;
                 lock (_gate)
                 {
+                    if (OnCareReply(m)) continue;
+                    // Wird der eigene Nick frei, gleich zugreifen.
+                    var freed = _config.KeepNick && _registered && m.Command is "QUIT" or "NICK" && m.IsFromUser && !IsMe(m.Nick)
+                        && _features.Same(m.Nick!, _desiredNick) && !IsMe(_desiredNick);
                     var stored = Track(m, line);
+                    Guard(m);
+                    if (freed) Post($"NICK {_desiredNick}");
                     if (m.Command == "001") welcomed = true;
-                    var handled = m.Command == "PRIVMSG" && m.IsFromUser && IsMe(m[0]) && m[1].StartsWith("\u0001DCC ", StringComparison.Ordinal)
-                        && OnPeerDcc(m.Prefix!, m[1][5..].TrimEnd('\u0001'));
                     var (tags, body) = SplitTags(line);
+                    var handled = m.Command == "PRIVMSG" && m.IsFromUser && IsMe(m[0]) && m[1].StartsWith("\u0001DCC ", StringComparison.Ordinal)
+                        && OnPeerDcc(m.Prefix!, TagValue(tags, "account"), m[1][5..].TrimEnd('\u0001'));
                     if (stored.Length > 0 && !tags.Contains("msgid=")) tags = $"{tags};msgid={stored}";
                     // Geräte mit Relais bekommen das Angebot als eigene Nachricht, die anderen unverändert.
                     Deliver(m, body, tags, skipRelayClients: handled);
@@ -347,6 +370,7 @@ public sealed partial class Network : IDisposable
                 {
                     Log.Write($"{_id}: {T("verbunden")}");
                     foreach (var command in _config.Perform) queue.Writer.TryWrite(command);
+                    lock (_gate) UpdateAway();
                     lock (_gate)
                         foreach (var (channel, key) in _wanted) queue.Writer.TryWrite(key.Length > 0 ? $"JOIN {channel} {key}" : $"JOIN {channel}");
                 }
@@ -355,7 +379,7 @@ public sealed partial class Network : IDisposable
         finally
         {
             alive.Cancel();
-            await Task.WhenAll(sender, pinger);
+            await Task.WhenAll(sender, pinger, reclaimer);
         }
     }
 
@@ -464,7 +488,7 @@ public sealed partial class Network : IDisposable
             case "PRIVMSG" or "NOTICE" when m.IsFromUser && !IsMe(m.Nick):
                 // Gespeichert wird unter dem Channel oder, privat, unter dem Gegenüber.
                 var host = m.Prefix![(m.Prefix!.IndexOf('!') + 1)..];
-                var msgid = SplitTags(line).Tags.Split(';').FirstOrDefault(t => t.StartsWith("msgid=", StringComparison.Ordinal))?["msgid=".Length..] ?? "";
+                var msgid = TagValue(SplitTags(line).Tags, "msgid");
                 var time = m.Time?.ToUnixTimeMilliseconds();
                 if (_features.IsChannel(m[0])) stored = Store(m[0], m.Nick!, m.Command, m[1], host, time, msgid);
                 else if (IsMe(m[0])) stored = Store(m.Nick!, m.Nick!, m.Command, m[1], host, time, msgid);

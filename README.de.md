@@ -15,6 +15,7 @@ Ein Bouncer für [Modern IRC Client](https://github.com/diKsens/modern-irc-clien
 - Liefert jedem Gerät nach, was es verpasst hat
 - Archiv mit Suche und gemeinsamer Lesestand (mit Modern IRC Client)
 - DCC-Relais für Dateien und Chat hinter CGNAT (mit Modern IRC Client)
+- Solange kein Gerät da ist: abwesend melden, Nick zurückholen, Channel vor Fluten schützen und Dateien von erlaubten Nicks annehmen
 - IRCv3 zum Netz und zu den Geräten, auch `draft/chathistory` und `draft/read-marker`
 - Nach 5 falschen Anmeldungen ist eine Adresse 10 Minuten gesperrt
 
@@ -64,6 +65,10 @@ Nachrichten liegen je Netz in SQLite unter `data/archive/`. Wer den Server verwa
 ## DCC-Relais
 
 Trag in `bouncer.json` bei `dcc.address` die öffentliche IP des Servers ein und gib die Ports frei. Modern IRC Client sendet und empfängt dann von selbst über den Bouncer: Dein Gerät verbindet sich mit einem Einmal-Schlüssel per TLS zum Bouncer, die Gegenseite mit gewöhnlichem DCC (unverschlüsselt) und sieht nur die Adresse des Bouncers. Gespeichert wird nichts. Der Bouncer verbindet sich nie zu privaten Adressen, je Nutzer laufen höchstens 4 Übertragungen.
+
+## Dateien, während du weg bist
+
+Mit `/msg *bouncer accept add <nick>` (oder `nick!nutzer@host`, `account:name`) nimmt der Bouncer Dateien dieses Absenders an, solange kein Gerät verbunden ist. Dafür braucht er `dcc.address`. Modern IRC Client bietet sie dir beim nächsten Verbinden an; nach dem Empfang oder nach 14 Tagen werden sie gelöscht. Einen bloßen Nick kann auch jemand anders tragen, besser ist eine Maske oder ein Konto.
 
 ## Lizenz
 

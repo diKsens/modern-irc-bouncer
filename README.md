@@ -15,6 +15,7 @@ A bouncer for [Modern IRC Client](https://github.com/diKsens/modern-irc-client) 
 - Delivers what each device missed
 - Archive with search and shared read state (with Modern IRC Client)
 - DCC relay for files and chat when you are behind CGNAT (with Modern IRC Client)
+- While no device is connected: away message, your nick is reclaimed, channel flood protection, and files from allowed nicks are accepted
 - IRCv3 towards the network and your devices, including `draft/chathistory` and `draft/read-marker`
 - Blocks an address for 10 minutes after 5 failed logins
 
@@ -64,6 +65,10 @@ Messages are stored per network in SQLite under `data/archive/`. Whoever runs th
 ## DCC relay
 
 Set `dcc.address` in `bouncer.json` to the server's public IP and open the ports. Modern IRC Client then sends and receives through the bouncer on its own: your device connects to the bouncer with a one-time key over TLS, the other side connects with ordinary DCC (unencrypted) and only sees the bouncer's address. Nothing is stored. The bouncer never connects to private addresses, and runs at most 4 transfers per user.
+
+## Files while you are away
+
+`/msg *bouncer accept add <nick>` (or `nick!user@host`, `account:name`) lets the bouncer accept files from that sender while no device is connected. It needs `dcc.address`. Modern IRC Client offers them to you on the next connect; they are deleted once received, or after 14 days. A plain nick can be taken by someone else, so prefer a mask or account.
 
 ## License
 

@@ -103,7 +103,7 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
                 // Anmeldebefehle danach gehören nicht ins Netz.
                 else if (m.Command == "PRIVMSG" && m[0].Equals(Commands.Target, StringComparison.OrdinalIgnoreCase))
                 {
-                    foreach (var answer in Commands.Run(server, _account, fingerprint, m[1]))
+                    foreach (var answer in Commands.Run(server, _account, network, fingerprint, m[1]))
                         Send($":{Commands.Target}!bouncer@{Network.ServerName} NOTICE {network.Nick} :{answer}");
                 }
                 else if (m.Command is not ("PASS" or "USER" or "CAP" or "AUTHENTICATE")) network.FromClient(this, m, line);

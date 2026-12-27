@@ -12,11 +12,13 @@ public sealed partial class Network
     private static readonly TimeSpan OfferLifetime = TimeSpan.FromMinutes(3);
 
     private readonly Dictionary<int, (string Nick, DccRequest Request, DateTime Since)> _offers = [];
+    /// <summary>Angebote aus dem Eingang: Nummer und Datei.</summary>
+    private readonly Dictionary<int, StoredFile> _stored = [];
     private int _lastOffer;
 
     /// <summary>Ein CTCP "DCC …" der Gegenseite. Läuft unter <see cref="_gate"/>.</summary>
     /// <returns>Welche Geräte die Zeile nicht unverändert bekommen sollen.</returns>
-    private bool OnPeerDcc(string from, string argument)
+    private bool OnPeerDcc(string from, string account, string argument)
     {
         var nick = from.Split('!')[0];
         if (_relay is not { IsEnabled: true } relay) return false;
@@ -41,7 +43,15 @@ public sealed partial class Network
             return true;
         }
 
-        if (!_clients.Any(c => c.UsesRelay) || DccRequest.Parse(argument) is not { } request) return false;
+        if (DccRequest.Parse(argument) is not { } request) return false;
+        // Niemand da: Von erlaubten Absendern nimmt der Bouncer die Datei selbst an.
+        if (_clients.Count == 0)
+        {
+            if (request.IsChat || !Inbox.Accepts(from, account)) return false;
+            _ = KeepFileAsync(relay, from, request);
+            return true;
+        }
+        if (!_clients.Any(c => c.UsesRelay)) return false;
         foreach (var old in _offers.Where(o => DateTime.UtcNow - o.Value.Since > OfferLifetime).Select(o => o.Key).ToList()) _offers.Remove(old);
         if (_offers.Count >= MaxOffers) return true;
         var id = ++_lastOffer;
@@ -49,6 +59,47 @@ public sealed partial class Network
         foreach (var client in _clients.Where(c => c.UsesRelay))
             Reply(client, $"RELAY OFFER {id} {from} {(request.IsChat ? "CHAT" : "SEND")} {request.Size} {request.FileName}");
         return true;
+    }
+
+    private async Task KeepFileAsync(Relay relay, string from, DccRequest request)
+    {
+        var nick = from.Split('!')[0];
+        var used = Inbox.Files().Sum(f => f.Size) + Interlocked.Read(ref _receiving);
+        if (!relay.Fits(request.Size) || request.Size <= 0 || used + request.Size > relay.InboxLimit)
+        {
+            Log.Write($"{_id}: {T("Datei von {0} passt nicht in den Eingang.", nick)}");
+            return;
+        }
+        Interlocked.Add(ref _receiving, request.Size);
+        try
+        {
+            var session = new RelaySession(_user) { Nick = nick, Size = request.Size, DccToken = request.Token };
+            await using var peer = await relay.ReachAsync(session, request, port =>
+            {
+                lock (_gate) SendCtcp(nick, $"DCC SEND \"{request.FileName}\" {relay.Address} {port} {request.Size} {request.Token}");
+            }, _connected);
+            await Inbox.ReceiveAsync(peer, from, request.FileName, request.Size, _connected);
+            Log.Write($"{_id}: {T("Datei von {0} angenommen.", nick)}");
+        }
+        catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or OperationCanceledException or ObjectDisposedException or UnauthorizedAccessException)
+        {
+            Log.Write($"{_id}: {T("Datei von {0} ging nicht: {1}", nick, ex.Message)}");
+        }
+        finally { Interlocked.Add(ref _receiving, -request.Size); }
+    }
+
+    private long _receiving;
+
+    /// <summary>Bietet einem Gerät an, was inzwischen angekommen ist. Läuft unter <see cref="_gate"/>.</summary>
+    private void OfferStored(ClientConnection client)
+    {
+        foreach (var file in Inbox.Files())
+        {
+            var known = _stored.FirstOrDefault(s => s.Value.Id == file.Id).Key;
+            var id = known > 0 ? known : ++_lastOffer;
+            _stored[id] = file;
+            Reply(client, $"RELAY OFFER {id} {file.Sender} SEND {file.Size} {file.Name}");
+        }
     }
 
     private readonly Dictionary<(string Nick, int Port, string Token), TaskCompletionSource<long>> _resumes = [];
@@ -64,7 +115,8 @@ public sealed partial class Network
         {
             // RELAY ACCEPT <Angebot> <vorhandene Bytes>
             case "ACCEPT" when long.TryParse(words[3], NumberStyles.None, CultureInfo.InvariantCulture, out var existing):
-                if (!_offers.Remove((int)number, out var offer)) Fail(client, "A", number, T("Das Angebot ist abgelaufen oder schon angenommen."));
+                if (_stored.TryGetValue((int)number, out var file)) Fetch(client, relay, (int)number, file, existing);
+                else if (!_offers.Remove((int)number, out var offer)) Fail(client, "A", number, T("Das Angebot ist abgelaufen oder schon angenommen."));
                 else _ = AcceptOfferAsync(client, relay, (int)number, offer.Nick, offer.Request, existing);
                 break;
             // RELAY SEND <Anfrage> <Nick> <Größe> <Dateiname>
@@ -76,6 +128,21 @@ public sealed partial class Network
                 Offer(client, relay, number, words[3], "", 0);
                 break;
         }
+    }
+
+    private void Fetch(ClientConnection client, Relay relay, int id, StoredFile file, long existing)
+    {
+        var start = existing > 0 && existing < file.Size ? existing : 0;
+        var session = new RelaySession(_user) { Nick = file.Sender.Split('!')[0], Size = file.Size, StartAt = start };
+        Stream content;
+        try { content = Inbox.Open(file, start); }
+        catch (IOException)
+        {
+            Fail(client, "A", id, T("Das Angebot ist abgelaufen oder schon angenommen."));
+            return;
+        }
+        if (relay.Serve(session, content) is { } problem) Fail(client, "A", id, problem);
+        else Reply(client, $"RELAY GO A {id} {session.Token}");
     }
 
     private void Fail(ClientConnection client, string kind, long number, string reason) => Reply(client, $"RELAY FAIL {kind} {number} {reason}");

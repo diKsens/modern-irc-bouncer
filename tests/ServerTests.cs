@@ -380,6 +380,101 @@ public sealed class ServerTests : IAsyncLifetime
         await modern.Until($"MARKREAD {channel} timestamp={stamp}");
     }
 
+    [Fact]
+    public async Task Looks_after_nick_away_and_channel_while_nobody_is_connected()
+    {
+        if (Upstream is null) return;
+        var nick = "d" + Random.Shared.Next(10000, 99999);
+        var channel = "#" + nick;
+        var (host, port) = (Upstream.Split(':')[0], int.Parse(Upstream.Split(':')[1]));
+        IrcClient.Bouncer.Network.NickCheck = TimeSpan.FromSeconds(1);
+
+        // Jemand sitzt schon auf dem Nick.
+        var squatter = await Plain(Upstream);
+        await squatter.Send($"NICK {nick}", "USER s 0 * :s");
+        await squatter.Until(" 001 ");
+        var guards = new[] { new { channel, lines = 3, seconds = 10 } };
+        Start(new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { new { name = "test", host, port, tls = false, nick, channels = new[] { channel }, guards } } } }, tls: false);
+        await Task.Delay(1500);
+        await squatter.Send("QUIT");
+        await Task.Delay(2500);
+
+        // Der Bouncer ist der erste im Channel und damit Operator. Kein Gerät ist da.
+        var peer = await Plain(Upstream);
+        await peer.Send($"NICK {nick}f", "USER f 0 * :f");
+        await peer.Until(" 001 ");
+        await peer.Send($"WHOIS {nick}");
+        await peer.Until($" 301 {nick}f {nick} :");
+        await peer.Send($"JOIN {channel}");
+        await peer.Until(" 366 ");
+        foreach (var i in Enumerable.Range(1, 3)) await peer.Send($"PRIVMSG {channel} :{i}");
+        Assert.Contains($"{nick}f :Flood", await peer.Until(" KICK "));
+
+        // Mit einem Gerät ist die Abwesenheit vorbei.
+        var device = await Connect();
+        await device.Send("PASS :anna/test:geheim123", "NICK x", "USER x 0 * :x");
+        await device.Until(" 366 ");
+        await Task.Delay(500);
+        await peer.Send($"WHOIS {nick}");
+        var whois = new List<string>();
+        do whois.Add(await peer.Until($" {nick}f "));
+        while (!whois[^1].Contains(" 318 "));
+        Assert.DoesNotContain(whois, l => l.Contains(" 301 "));
+    }
+
+    [Fact]
+    public async Task Keeps_files_from_allowed_nicks_until_a_device_fetches_them()
+    {
+        if (Upstream is null) return;
+        var nick = "e" + Random.Shared.Next(10000, 99999);
+        var friend = nick + "f";
+        Start(new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { Network(nick) } } }, tls: true,
+            dcc: new { address = "127.0.0.1", firstPort = 50110, lastPort = 50115 });
+
+        var device = await Connect(tls: true);
+        await device.Send("PASS :anna/test:geheim123", "NICK a", "USER a 0 * :a");
+        await device.Until(" 001 ");
+        await Task.Delay(1500);
+        await device.Send($"PRIVMSG *bouncer :accept add {friend}");
+        await device.Until(friend);
+        await device.Send("QUIT");
+        await Task.Delay(500);
+
+        var peer = await Plain(Upstream);
+        await peer.Send($"NICK {friend}", "USER f 0 * :f");
+        await peer.Until(" 001 ");
+        await peer.Send($"PRIVMSG {nick} :\u0001DCC SEND brief.txt 2130706433 0 5 9\u0001");
+        var answer = (await peer.Until("DCC SEND")).TrimEnd('\u0001').Split(' ');
+        using (var sender = new TcpClient())
+        {
+            await sender.ConnectAsync(IPAddress.Loopback, int.Parse(answer[^3]), _stop.Token);
+            await sender.GetStream().WriteAsync("brief"u8.ToArray(), _stop.Token);
+            var ack = new byte[4];
+            await sender.GetStream().ReadExactlyAsync(ack, _stop.Token);
+            Assert.Equal(5, ack[3]);
+        }
+        await Task.Delay(500);
+
+        var later = await Connect(tls: true);
+        await later.Send("PASS :anna/test:geheim123", "NICK a", "USER a 0 * :a");
+        await later.Until(" 001 ");
+        await later.Send("PRIVMSG *modernirc :HELLO 2");
+        var offer = await later.Until("RELAY OFFER");
+        Assert.EndsWith(" SEND 5 brief.txt", offer);
+        var id = offer.Split("RELAY OFFER ")[1].Split(' ')[0];
+        await later.Send($"PRIVMSG *modernirc :RELAY ACCEPT {id} 2");
+        var token = (await later.Until("RELAY GO A")).Split(' ')[^1];
+        var download = await Connect(tls: true);
+        await download.Send($"RELAY {token}");
+        Assert.Equal("OK 2", await download.Line());
+        Assert.Equal("ief", await download.Bytes(3));
+        await download.Raw([0, 0, 0, 5]);
+        download.Dispose();
+        await Task.Delay(1000);
+        await later.Send("PRIVMSG *bouncer :files");
+        await later.Until("Eingang ist leer");
+    }
+
     [Theory]
     [InlineData("8.8.8.8", true)]
     [InlineData("127.0.0.1", false)]

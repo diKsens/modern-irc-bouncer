@@ -24,6 +24,10 @@
           // "account": "anna", "accountPassword": "…",   SASL
           // "perform": ["PRIVMSG NickServ :IDENTIFY …"],
           "channels": ["#libera"]
+          // "away": "Gerade nicht da",   "" = nie abwesend melden / never set away
+          // "keepNick": true,
+          // Schutz, solange kein Gerät da ist / protection while no device is connected:
+          // "guards": [{ "channel": "#libera", "lines": 6, "seconds": 5, "banMinutes": 0, "joins": 0 }]
         }
       ]
     }

@@ -22,6 +22,8 @@ public sealed class DccConfig
     public int LastPort { get; set; } = 50009;
     /// <summary>Größte Datei in MB, 0 ohne Grenze.</summary>
     public int MaxSizeMb { get; set; }
+    /// <summary>So viel darf je Netz im Eingang liegen (angenommen, während kein Gerät da war).</summary>
+    public int InboxMb { get; set; } = 1024;
 }
 
 public sealed class NetworkConfig
@@ -39,6 +41,26 @@ public sealed class NetworkConfig
     public List<string> Channels { get; set; } = [];
     /// <summary>Rohe IRC-Zeilen nach dem Anmelden, z. B. für NickServ ohne SASL.</summary>
     public List<string> Perform { get; set; } = [];
+    /// <summary>Abwesenheitstext, solange kein Gerät da ist. Ohne Angabe ein Standardtext, leer schaltet das ab.</summary>
+    public string? Away { get; set; }
+    /// <summary>Den eigenen Nick zurückholen, sobald er frei ist.</summary>
+    public bool KeepNick { get; set; } = true;
+    /// <summary>Channels, die der Bouncer schützt, solange kein Gerät da ist und er dort Operator ist.</summary>
+    public List<GuardConfig> Guards { get; set; } = [];
+}
+
+public sealed class GuardConfig
+{
+    public string Channel { get; set; } = "";
+    /// <summary>So viele Zeilen in <see cref="Seconds"/> führen zum Kick, 0 schaltet das ab.</summary>
+    public int Lines { get; set; } = 6;
+    public int Seconds { get; set; } = 5;
+    /// <summary>Zusätzlich so lange bannen, 0 ohne Bann.</summary>
+    public int BanMinutes { get; set; }
+    /// <summary>So viele Beitritte in <see cref="JoinSeconds"/> machen den Channel kurz nur für Eingeladene, 0 schaltet das ab.</summary>
+    public int Joins { get; set; }
+    public int JoinSeconds { get; set; } = 10;
+    public int LockMinutes { get; set; } = 5;
 }
 
 public sealed class UserConfig
