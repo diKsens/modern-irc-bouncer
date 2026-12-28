@@ -9,6 +9,8 @@ namespace IrcClient.Bouncer;
 public sealed partial class Network
 {
     private const int MaxOffers = 20;
+    private const int MaxReceiving = 4;
+    private int _receivingCount;
     private static readonly TimeSpan OfferLifetime = TimeSpan.FromMinutes(3);
 
     private readonly Dictionary<int, (string Nick, DccRequest Request, DateTime Since)> _offers = [];
@@ -65,12 +67,15 @@ public sealed partial class Network
     {
         var nick = from.Split('!')[0];
         var used = Inbox.Files().Sum(f => f.Size) + Interlocked.Read(ref _receiving);
+        // Sonst hielte ein Absender mit vielen kleinen Angeboten beliebig viele Verbindungen offen.
+        if (_receivingCount >= MaxReceiving) return;
         if (!relay.Fits(request.Size) || request.Size <= 0 || request.Size > relay.InboxLimit - used)
         {
             Log.Write($"{_id}: {T("Datei von {0} passt nicht in den Eingang.", nick)}");
             return;
         }
         Interlocked.Add(ref _receiving, request.Size);
+        Interlocked.Increment(ref _receivingCount);
         try
         {
             var session = new RelaySession(_user) { Nick = nick, Size = request.Size, DccToken = request.Token };
@@ -85,7 +90,11 @@ public sealed partial class Network
         {
             Log.Write($"{_id}: {T("Datei von {0} ging nicht: {1}", nick, ex.Message)}");
         }
-        finally { Interlocked.Add(ref _receiving, -request.Size); }
+        finally
+        {
+            Interlocked.Add(ref _receiving, -request.Size);
+            Interlocked.Decrement(ref _receivingCount);
+        }
     }
 
     private long _receiving;

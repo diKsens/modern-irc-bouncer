@@ -285,11 +285,12 @@ public sealed class Relay(DccConfig config)
 
     /// <summary>Der Client hat sich mit seinem Schlüssel gemeldet. Kehrt erst zurück, wenn die Übertragung vorbei ist.</summary>
     /// <returns>False bei einem unbekannten Schlüssel.</returns>
-    public async Task<bool> AttachAsync(string token, Stream client)
+    public async Task<bool> AttachAsync(string token, Stream client, Action accepted)
     {
         RelaySession? session;
         lock (_gate) _sessions.TryGetValue(token, out session);
         if (session is null || !session.Client.TrySetResult(client)) return false;
+        accepted();
         await session.Finished.Task;
         return true;
     }

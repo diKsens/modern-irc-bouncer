@@ -48,7 +48,7 @@ public sealed class FileInbox
 
     public bool Accepts(string sender, string account) => Allowed().Any(entry =>
         entry.StartsWith("account:", StringComparison.OrdinalIgnoreCase) ? account.Length > 0 && entry[8..].Equals(account, StringComparison.OrdinalIgnoreCase)
-        : entry.Contains('!') ? Regex.IsMatch(sender, "^" + Regex.Escape(entry).Replace("\\*", ".*").Replace("\\?", ".") + "$", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1))
+        : entry.Contains('!') ? Regex.IsMatch(sender, "^" + Regex.Escape(entry).Replace("\\*", ".*").Replace("\\?", ".") + "$", RegexOptions.IgnoreCase | RegexOptions.NonBacktracking)
         : entry.Equals(sender.Split('!')[0], StringComparison.OrdinalIgnoreCase));
 
     // ---- Dateien ----
