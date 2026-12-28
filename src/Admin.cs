@@ -10,10 +10,10 @@ namespace IrcClient.Bouncer;
 /// <summary>Nutzer und Zertifikate von der Kommandozeile auf dem Server aus.</summary>
 public static class Admin
 {
-    /// <summary>Legt den Nutzer an oder gibt einem vorhandenen ein weiteres Netz. Die Datei wird dabei neu geschrieben, die alte bleibt als .bak.</summary>
+    /// <summary>Legt den Nutzer an oder gibt einem vorhandenen ein weiteres Netz. Ohne Netz legt er es nach der Anmeldung selbst an. Die Datei wird dabei neu geschrieben, die alte bleibt als .bak.</summary>
     /// <param name="password">Gilt nur für neue Nutzer, leer für die Anmeldung allein mit Zertifikat.</param>
     /// <returns>Ob der Nutzer neu ist.</returns>
-    public static bool AddUser(string configPath, string name, string network, string server, string nick, string password)
+    public static bool AddUser(string configPath, string name, string? network, string server, string nick, string password)
     {
         var (root, users) = Load(configPath);
         var user = Find(users, name);
@@ -23,12 +23,16 @@ public static class Admin
             user = new JsonObject { ["name"] = name, ["passwordHash"] = password.Length > 0 ? Passwords.Hash(password) : "", ["networks"] = new JsonArray() };
             users.Add((JsonNode)user);
         }
+        else if (network is null) throw new InvalidDataException(T("Den Nutzer {0} gibt es schon.", name));
 
-        var colon = server.LastIndexOf(':');
-        var (host, port) = colon > 0 && int.TryParse(server.AsSpan(colon + 1), out var number) ? (server[..colon], number) : (server, 6697);
-        if (Get(user, "networks") is not JsonArray networks) user["networks"] = networks = [];
-        // Die üblichen Ports ohne Verschlüsselung.
-        networks.Add((JsonNode)new JsonObject { ["name"] = network, ["host"] = host, ["port"] = port, ["tls"] = port is not (6667 or 6666), ["nick"] = nick });
+        if (network is not null)
+        {
+            var colon = server.LastIndexOf(':');
+            var (host, port) = colon > 0 && int.TryParse(server.AsSpan(colon + 1), out var number) ? (server[..colon], number) : (server, 6697);
+            if (Get(user, "networks") is not JsonArray networks) user["networks"] = networks = [];
+            // Die üblichen Ports ohne Verschlüsselung.
+            networks.Add((JsonNode)new JsonObject { ["name"] = network, ["host"] = host, ["port"] = port, ["tls"] = port is not (6667 or 6666), ["nick"] = nick });
+        }
 
         var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         BouncerConfig.Parse(text); // Lieber gar nicht schreiben als eine Datei, mit der der Bouncer nicht startet.

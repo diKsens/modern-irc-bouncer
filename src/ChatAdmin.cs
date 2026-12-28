@@ -10,13 +10,19 @@ namespace IrcClient.Bouncer;
 public sealed partial class BouncerServer
 {
     /// <returns>Die Antwort, oder null, wenn der Befehl keine Verwaltung ist.</returns>
-    internal IReadOnlyList<string>? Manage(ClientConnection client, Network current, string text)
+    internal IReadOnlyList<string>? Manage(ClientConnection client, Network? current, string nick, string text)
     {
         var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (words.Length == 0) return null;
         try
         {
-            lock (_change) return Command(client, current, text, words);
+            lock (_change)
+            {
+                if (current is not null || words[0].ToLowerInvariant() is "addnetwork" or "networks") return Command(client, current, nick, text, words);
+                // Ohne Netz gibt es nichts einzustellen.
+                return words[0].ToLowerInvariant() is "status" or "delnetwork" or "rename" or "setserver" or "addserver" or "delserver"
+                    or "set" or "unset" or "away" or "autoop" or "join" or "part" or "reconnect" or "jump" ? [T("Noch kein Netz eingerichtet. Lege zuerst eines mit addnetwork an.")] : null;
+            }
         }
         catch (Exception ex) when (ex is InvalidDataException or JsonException or InvalidOperationException or FormatException)
         {
@@ -29,15 +35,15 @@ public sealed partial class BouncerServer
         }
     }
 
-    private IReadOnlyList<string>? Command(ClientConnection client, Network current, string text, string[] words)
+    private IReadOnlyList<string>? Command(ClientConnection client, Network? current, string nick, string text, string[] words)
     {
         var command = words[0].ToLowerInvariant();
         var count = words.Length - 1;
         // Nach dem Umbenennen oder Neuladen zählt, was jetzt gilt.
-        JsonObject Now() => current.Describe();
+        JsonObject Now() => current!.Describe();
         void Do(string op, params (string Key, JsonNode? Value)[] fields)
         {
-            var asked = new JsonObject { ["op"] = op, ["network"] = current.Name };
+            var asked = new JsonObject { ["op"] = op, ["network"] = current?.Name };
             foreach (var (key, value) in fields) asked[key] = value;
             Handle(client, asked);
         }
@@ -72,7 +78,7 @@ public sealed partial class BouncerServer
                 ];
             case "addnetwork" when count is >= 2 and <= 4:
                 var (port, tls) = PortWord(words.ElementAtOrDefault(3));
-                Do("addNetwork", ("network", words[1]), ("host", words[2]), ("port", port), ("tls", tls), ("nick", words.ElementAtOrDefault(4) ?? current.Nick));
+                Do("addNetwork", ("network", words[1]), ("host", words[2]), ("port", port), ("tls", tls), ("nick", words.ElementAtOrDefault(4) ?? current?.Nick ?? nick));
                 return [tls ? T("{0} ist angelegt, mit TLS. Im Client legst du dafür einen Eintrag mit dem Konto {1}/{0} an.", words[1], client.Account)
                     : T("{0} ist angelegt, ohne TLS. Im Client legst du dafür einen Eintrag mit dem Konto {1}/{0} an.", words[1], client.Account)];
             case "delnetwork" when count == 1:

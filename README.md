@@ -54,7 +54,9 @@ docker compose run --rm bouncer adduser /data/bouncer.json anna libera irc.liber
 docker compose run --rm bouncer cert /data/bouncer.json anna
 ```
 
-`adduser` creates the user (or adds another network) and asks for a password, which may stay empty. It rewrites `bouncer.json`; the old file with its comments is kept as `bouncer.json.bak`. Restart the bouncer afterwards.
+`adduser` creates the user (or adds another network) and asks for a password, which may stay empty. It rewrites `bouncer.json`; the old file with its comments is kept as `bouncer.json.bak`. A running bouncer picks up the change within a few seconds.
+
+Without a network, `adduser /data/bouncer.json anna` only creates the user. Pair the client (`pair /data/bouncer.json anna` gives the code) or log in as `anna`, then add the first network under “Manage bouncer” or with `/msg *bouncer addnetwork`. With a password instead of pairing, use SASL with the account `anna`.
 
 `cert` creates `data/client-certs/anna.pem` with certificate and key and registers it right away. Copy the file to your computer and import it in Modern IRC Client in the connection dialog with “Import certificate”, with `anna/libera` as account and SASL on. Then delete the file on the server. Register an existing certificate with `trust /data/bouncer.json anna <fingerprint>`; revoke any of them with `/msg *bouncer revoke <name>`.
 

@@ -85,6 +85,33 @@ public sealed class ClientTests : IAsyncLifetime
         Assert.Equal((0, 0), (Chat(c, channel)!.Unread, Chat(c, stranger)!.Unread));
     }
 
+    [Fact]
+    public async Task Client_adds_the_first_network_of_a_new_user()
+    {
+        if (Upstream is null) return;
+        var bot = "m" + Random.Shared.Next(10000, 99999);
+        var (host, port) = (Upstream.Split(':')[0], int.Parse(Upstream.Split(':')[1]));
+        var users = new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = Array.Empty<object>() } };
+        var text = JsonSerializer.Serialize(new { listen = new { address = "127.0.0.1", port = 6697 }, users, dcc = new { address = "" } });
+        var path = Path.Combine(_folder, "bouncer.json");
+        File.WriteAllText(path, text);
+        var config = BouncerConfig.Parse(text);
+        config.Listen.Port = 0;
+        var server = new BouncerServer(config, _folder) { ConfigPath = path };
+        server.Start();
+        _running = server.RunAsync(_stop.Token);
+
+        var session = new IrcSession(new("127.0.0.1", server.Port, false, "anna") { Account = "anna", AccountPassword = "geheim123", UseSasl = true });
+        _sessions.Add(session);
+        _ = session.RunAsync();
+        await Wait("Verwaltung ohne Netz", () => session.HasBouncerAdmin);
+        Assert.Empty((await session.BouncerStateAsync()).Networks);
+        await session.AdminAsync(new Dictionary<string, object?> { ["op"] = "addNetwork", ["network"] = "test", ["host"] = host, ["port"] = port, ["tls"] = false, ["nick"] = bot });
+        // Der Bouncer trennt, der Client verbindet neu und ist im Netz.
+        await Wait("im neuen Netz", () => session.Nick == bot && session.HasBouncerAdmin);
+        Assert.Equal("test", Assert.Single((await session.BouncerStateAsync()).Networks).Name);
+    }
+
     private IrcSession Device(int port)
     {
         var session = new IrcSession(new("127.0.0.1", port, false, "annar") { ServerPassword = "anna/test:geheim123" });

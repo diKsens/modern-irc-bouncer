@@ -476,6 +476,44 @@ public sealed class ServerTests : IAsyncLifetime
         Assert.Equal("x", File.ReadAllText(Path.Combine(Storage.Folder(_folder, "anna_b", "x"), "archive.db")));
     }
 
+    [Fact]
+    public async Task A_user_without_a_network_adds_the_first_one_after_logging_in()
+    {
+        if (Upstream is null) return;
+        var nick = "n" + Random.Shared.Next(10000, 99999);
+        var (host, port) = (Upstream.Split(':')[0], int.Parse(Upstream.Split(':')[1]));
+        Start(new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { Network(nick) } } }, tls: false);
+        var config = Path.Combine(_folder, "bouncer.json");
+        File.WriteAllText(config, JsonSerializer.Serialize(new { listen = new { address = "127.0.0.1", port = 6697 }, users = Array.Empty<object>(), dcc = new { address = "" } }));
+        Assert.True(Admin.AddUser(config, "bert", null, "", "", "geheim456"));
+        Assert.Throws<InvalidDataException>(() => Admin.AddUser(config, "bert", null, "", "", ""));
+        _server!.Apply(BouncerConfig.Parse(File.ReadAllText(config)));
+        _server.ConfigPath = config;
+
+        // Einmal wie das Fenster, einmal wie im Chat.
+        var device = await Bert();
+        await device.Until(" 376 ");
+        await device.Send("PRIVMSG *modernirc :HELLO 2");
+        await device.Until("ADMIN ON 1");
+        var state = await Admin_(device, "1", new { op = "get" });
+        Assert.Equal(0, state.GetProperty("networks").GetArrayLength());
+        await device.Send("PRIVMSG *bouncer :join #x");
+        await device.Until("addnetwork");
+        await device.Send($"PRIVMSG *bouncer :addnetwork test {host} {port} {nick}b");
+        await device.Until("angelegt");
+        // Die Verbindung endet, beim nächsten Mal ist man im Netz.
+        await Assert.ThrowsAsync<IOException>(() => device.Until("kommt nie"));
+        var again = await Bert();
+        Assert.Contains($" {nick}b ", await again.Until(" 001 "));
+    
+        async Task<Peer> Bert()
+        {
+            var peer = await Connect();
+            await peer.Send("PASS :geheim456", "NICK bert", "USER bert 0 * :bert");
+            return peer;
+        }
+    }
+
     private async Task<Peer> Connect(X509Certificate2? certificate = null, bool tls = false)
     {
         var tcp = new TcpClient();
