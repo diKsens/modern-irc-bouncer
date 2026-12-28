@@ -5,6 +5,12 @@ public static class Commands
 {
     public const string Target = "*bouncer";
 
+    /// <summary>Was schon geht, bevor es ein Netz gibt.</summary>
+    public static IEnumerable<string> RunWithoutNetwork(BouncerServer server, string user, string fingerprint, string text) =>
+        text.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.ToLowerInvariant() is "pair" or "devices" or "revoke"
+            ? Run(server, user, null!, fingerprint, text)
+            : [.. BouncerServer.ManageHelp, "pair: " + T("neues Gerät koppeln"), "devices: " + T("gekoppelte Geräte"), "revoke <name>: " + T("Gerät sperren")];
+
     public static IEnumerable<string> Run(BouncerServer server, string user, Network network, string fingerprint, string text)
     {
         var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);

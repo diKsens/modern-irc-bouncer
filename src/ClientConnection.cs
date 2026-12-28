@@ -8,7 +8,7 @@ using IrcClient.Core;
 namespace IrcClient.Bouncer;
 
 /// <summary>Ein Gerät, das sich am Bouncer anmeldet. Gesendet wird über eine Warteschlange, damit niemand die anderen aufhält.</summary>
-public sealed class ClientConnection(Stream stream, IPAddress remote, string fingerprint, BouncerServer server, (Network Network, string Secret)? script = null)
+public sealed partial class ClientConnection(Stream stream, IPAddress remote, string fingerprint, BouncerServer server, (Network Network, string Secret)? script = null)
 {
     /// <summary>Die Skripte des Bouncers hängen wie ein Gerät am Netz, zählen aber nicht als eines.</summary>
     public bool IsScript => script is not null;
@@ -82,11 +82,12 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
         {
             await foreach (var line in ReadAsync(idle.Token))
             {
-                if (network is not null) idle.CancelAfter(IdleLimit);
+                if (network is not null || _setup) idle.CancelAfter(IdleLimit);
                 if (IrcMessage.Parse(line) is not { } m) continue;
                 if (m.Command == "QUIT") break; // Nur dieses Gerät geht, der Bouncer bleibt im Netz.
                 if (m.Command == "PING") Send($":{Network.ServerName} PONG {Network.ServerName} :{m.Last}");
                 else if (m.Command == "PONG") continue;
+                else if (_setup) OnSetupLine(m);
                 else if (network is null)
                 {
                     if (script is { } own)
@@ -118,13 +119,18 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
                             Send($":{Network.ServerName} 464 {_nick} :{T("Anmeldung abgelehnt. Erwartet wird nutzer/netz:passwort oder ein hinterlegtes Zertifikat.")}");
                             break;
                         }
-                        (_account, network) = found;
-                        Network = network;
+                        (_account, var joined) = found;
+                        Network = network = joined;
                         // Das Zertifikat kennt das Gerät am besten, sonst der Name aus "nutzer/netz@gerät".
                         var at = login.Login.IndexOf('@');
                         DeviceId = fingerprint.Length > 0 ? fingerprint : at >= 0 ? "@" + login.Login[(at + 1)..].ToLowerInvariant() : "";
                         idle.CancelAfter(IdleLimit);
-                        network.Attach(this);
+                        if (network is null)
+                        {
+                            _setup = true;
+                            Welcome(_nick.Length > 0 ? _nick : _account);
+                        }
+                        else network.Attach(this);
                         _ = KeepAliveAsync(linked.Token);
                     }
                 }
@@ -132,11 +138,11 @@ public sealed class ClientConnection(Stream stream, IPAddress remote, string fin
                 else if (m.Command == "PRIVMSG" && m[0].Equals(Bouncer.Network.Module, StringComparison.OrdinalIgnoreCase) && m[1].StartsWith("ADMIN ", StringComparison.Ordinal))
                 {
                     // Skripte dürfen nichts verwalten.
-                    if (!IsScript) server.Admin(this, network, m[1]);
+                    if (!IsScript) server.Admin(this, network, network.Nick, m[1]);
                 }
                 else if (m.Command == "PRIVMSG" && m[0].Equals(Commands.Target, StringComparison.OrdinalIgnoreCase) && !IsScript)
                 {
-                    foreach (var answer in server.Manage(this, network, m[1]) ?? Commands.Run(server, _account, network, fingerprint, m[1]))
+                    foreach (var answer in server.Manage(this, network, network.Nick, m[1]) ?? Commands.Run(server, _account, network, fingerprint, m[1]))
                         Send($":{Commands.Target}!bouncer@{Network.ServerName} NOTICE {network.Nick} :{answer}");
                 }
                 // Als NOTICE oder in einer Empfängerliste ginge der Text, etwa ein Passwort, an Fremde.

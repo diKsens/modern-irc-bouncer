@@ -89,6 +89,10 @@ public sealed partial class BouncerServer
                 next[user.Name] = (user, networks);
             }
 
+            // Wer auf sein erstes Netz gewartet hat, verbindet neu und landet dort.
+            lock (_sessions)
+                foreach (var session in _sessions.Where(s => s.IsSetup && next.TryGetValue(s.Account, out var u) && u.Item2.Count > 0)) session.Leave();
+
             var gone = Networks.Except(next.Values.SelectMany(u => u.Item2.Values)).ToList();
             _users = next;
             _config.Users = config.Users;

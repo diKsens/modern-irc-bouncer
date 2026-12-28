@@ -54,7 +54,7 @@ if (args is ["pair", var configFile, var user])
     }
 }
 
-if (args is ["adduser", var userConfig, var newUser, var networkName, var serverName, var nickName])
+if (args is ["adduser", var userConfig, var newUser, .. var first] && first.Length is 0 or 3)
 {
     return Manage(userConfig, () =>
     {
@@ -65,9 +65,10 @@ if (args is ["adduser", var userConfig, var newUser, var networkName, var server
             password = ReadPassword();
             if (password.Length is > 0 and < 8) throw new InvalidDataException(T("Das Passwort braucht mindestens 8 Zeichen."));
         }
-        var isNew = Admin.AddUser(userConfig, newUser, networkName, serverName, nickName, password);
-        Console.WriteLine(isNew ? T("Nutzer {0} angelegt.", newUser) : T("Netz {0} bei {1} ergänzt.", networkName, newUser));
-        Console.WriteLine(T("Die alte Datei liegt als {0}.bak. Starte den Bouncer neu, damit die Änderung gilt.", Path.GetFileName(userConfig)));
+        var isNew = Admin.AddUser(userConfig, newUser, first.ElementAtOrDefault(0), first.ElementAtOrDefault(1) ?? "", first.ElementAtOrDefault(2) ?? "", password);
+        Console.WriteLine(isNew ? T("Nutzer {0} angelegt.", newUser) : T("Netz {0} bei {1} ergänzt.", first[0], newUser));
+        if (first.Length == 0) Console.WriteLine(T("Jetzt den Client koppeln (pair) und dort das erste Netz anlegen."));
+        Console.WriteLine(T("Die alte Datei liegt als {0}.bak. Der laufende Bouncer übernimmt die Änderung nach wenigen Sekunden.", Path.GetFileName(userConfig)));
     });
 }
 
@@ -95,7 +96,7 @@ if (args.Length > 1 || args is [['-', ..]])
 {
     Console.WriteLine($"""
         modern-irc-bouncer [bouncer.json]
-          adduser bouncer.json user network server[:port] nick   {T("Nutzer anlegen oder ein Netz ergänzen")}
+          adduser bouncer.json user [network server[:port] nick] {T("Nutzer anlegen oder ein Netz ergänzen")}
           cert bouncer.json user [file.pem]                      {T("Client-Zertifikat erzeugen und hinterlegen")}
           trust bouncer.json user fingerprint|file.pem [name]    {T("Vorhandenes Zertifikat hinterlegen")}
           pair bouncer.json user                                 {T("Code zum Koppeln")}
