@@ -45,6 +45,8 @@ public sealed partial class Archive : IDisposable
             CREATE INDEX IF NOT EXISTS messages_msgid ON messages(msgid);
             CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS marks(key TEXT PRIMARY KEY, target TEXT NOT NULL, time INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS reactions(key TEXT NOT NULL, msgid TEXT NOT NULL, nick TEXT NOT NULL, emoji TEXT NOT NULL, time INTEGER NOT NULL,
+                PRIMARY KEY(key, msgid, nick, emoji));
             CREATE TABLE IF NOT EXISTS seen(device TEXT PRIMARY KEY, id INTEGER NOT NULL);
             CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(plain, content='messages', content_rowid='id', tokenize='trigram');
             CREATE TRIGGER IF NOT EXISTS messages_added AFTER INSERT ON messages
@@ -69,6 +71,11 @@ public sealed partial class Archive : IDisposable
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         Execute("DELETE FROM messages WHERE keep = 0 AND time < $0", now - ShortStay * Day);
         if (int.TryParse(Setting("days", "0"), out var days) && days > 0) Execute("DELETE FROM messages WHERE time < $0", now - days * Day);
+        // Ohne ihre Nachricht sind Reaktionen wertlos.
+        Execute("""
+            DELETE FROM reactions WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.msgid = reactions.msgid AND m.key = reactions.key)
+                AND NOT EXISTS (SELECT 1 FROM messages m WHERE reactions.msgid = 'b' || m.id AND m.id = CAST(substr(reactions.msgid, 2) AS INTEGER) AND m.key = reactions.key)
+            """);
         _pruned = now;
     }
 
@@ -92,6 +99,29 @@ public sealed partial class Archive : IDisposable
         if (Find(target, msgid) is var (_, id)) Execute("DELETE FROM messages WHERE id = $0", id);
         // Auch wenn die Nachricht nur kurz zum Nachliefern liegt.
         Execute("DELETE FROM messages WHERE key = $0 AND msgid = $1", target.ToLowerInvariant(), msgid);
+        Execute("DELETE FROM reactions WHERE key = $0 AND msgid = $1", target.ToLowerInvariant(), msgid);
+    }
+
+    // ---- Reaktionen ----
+
+    private const int MaxReactions = 100;
+
+    /// <summary>Merkt oder vergisst eine Reaktion, aber nur zu Nachrichten, die im Verlauf stehen.</summary>
+    public void React(string target, string msgid, string nick, string emoji, bool on)
+    {
+        var key = target.ToLowerInvariant();
+        if (!on) Execute("DELETE FROM reactions WHERE key = $0 AND msgid = $1 AND nick = $2 AND emoji = $3", key, msgid, nick, emoji);
+        else if (Find(target, msgid) is not null && Scalar("SELECT count(*) FROM reactions WHERE key = $0 AND msgid = $1", key, msgid) is long count && count < MaxReactions)
+            Execute("INSERT OR IGNORE INTO reactions VALUES ($0, $1, $2, $3, $4)", key, msgid, nick, emoji, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    }
+
+    public List<(string Nick, string Emoji)> Reactions(string target, string msgid)
+    {
+        using var command = Command("SELECT nick, emoji FROM reactions WHERE key = $0 AND msgid = $1 ORDER BY time", target.ToLowerInvariant(), msgid);
+        using var reader = command.ExecuteReader();
+        var found = new List<(string, string)>();
+        while (reader.Read()) found.Add((reader.GetString(0), reader.GetString(1)));
+        return found;
     }
 
     public long? MarkOf(string target) => Scalar("SELECT time FROM marks WHERE key = $0", target.ToLowerInvariant()) as long?;

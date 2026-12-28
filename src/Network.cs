@@ -219,6 +219,7 @@ public sealed partial class Network : IDisposable
                 var echo = m.Command == "TAGMSG" ? $":{Self} TAGMSG {target}" : $":{Self} {m.Command} {target} :{m[1]}";
                 var msgid = m.Command == "TAGMSG" ? "" : Store(target, Nick, m.Command, m[1]);
                 var all = msgid.Length > 0 ? $"{tags};msgid={msgid}" : tags;
+                if (m.Command == "TAGMSG") NoteReaction(target, Nick, tags);
                 Deliver(IrcMessage.Parse(echo)!, echo, all, client.Has("echo-message") ? null : client);
             }
         }
@@ -450,6 +451,11 @@ public sealed partial class Network : IDisposable
                     var handled = m.Command == "PRIVMSG" && m.IsFromUser && IsMe(m[0]) && m[1].StartsWith("\u0001DCC ", StringComparison.Ordinal)
                         && OnPeerDcc(m.Prefix!, TagValue(tags, "account"), m[1][5..].TrimEnd('\u0001'));
                     if (stored.Length > 0 && !tags.Contains("msgid=")) tags = $"{tags};msgid={stored}";
+                    if (m.Command == "TAGMSG" && m.IsFromUser && m.Parameters.Count > 0)
+                    {
+                        var room = m[0].TrimStart([.. _features.PrefixSymbols]);
+                        NoteReaction(_features.IsChannel(room) ? room : m.Nick!, m.Nick!, tags);
+                    }
                     // Geräte mit Relais bekommen das Angebot als eigene Nachricht, die anderen unverändert.
                     Deliver(m, body, tags, skipRelayClients: handled);
                     if (m.Command == "JOIN" && IsMe(m.Nick))

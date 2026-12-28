@@ -36,6 +36,7 @@ public sealed partial class Network
         var (tags, body) = SplitTags(line);
         var stored = m.Command == "TAGMSG" ? "" : Store(target, Nick, m.Command, text, time: m.Time?.ToUnixTimeMilliseconds(), msgid: TagValue(tags, "msgid"));
         if (stored.Length > 0 && !tags.Contains("msgid=")) tags = $"{tags};msgid={stored}";
+        if (m.Command == "TAGMSG") NoteReaction(target, Nick, tags);
         Deliver(m, body, tags, from.Has("echo-message") ? null : from);
     }
 

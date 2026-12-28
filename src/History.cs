@@ -65,9 +65,38 @@ public sealed partial class Network
     private void Replay(ClientConnection client) => Try(archive =>
     {
         var seen = archive.Seen(client.DeviceId);
-        foreach (var m in archive.Since(seen ?? 0, seen is null ? NewDeviceLines : KnownDeviceLines))
-            if (!_features.IsChannel(m.Target) || _wanted.Keys.Any(c => _features.Same(c, m.Target))) SendStored(client, m, []);
+        var sent = archive.Since(seen ?? 0, seen is null ? NewDeviceLines : KnownDeviceLines)
+            .Where(m => !_features.IsChannel(m.Target) || _wanted.Keys.Any(c => _features.Same(c, m.Target))).ToList();
+        foreach (var m in sent) SendStored(client, m, []);
+        SendReactions(client, sent);
         client.CaughtUp = true;
+    });
+
+    /// <summary>Hält fest, wer wie auf eine Nachricht reagiert hat. Läuft unter <see cref="_gate"/>.</summary>
+    private void NoteReaction(string target, string nick, string tags)
+    {
+        var (added, removed) = (TagValue(tags, "+draft/react"), TagValue(tags, "+draft/unreact"));
+        var emoji = added.Length > 0 ? added : removed;
+        var msgid = TagValue(tags, "+reply");
+        // Mehr als ein Emoji, auch ein zusammengesetztes, ist das nicht.
+        if (emoji.Length is 0 or > 32 || emoji.Contains('\\') || msgid.Length == 0) return;
+        Try(archive => archive.React(target, msgid, nick, emoji, added.Length > 0));
+    }
+
+    /// <summary>
+    /// Der Verlauf selbst kennt keine Reaktionen. Sie folgen ihm als TAGMSG von jetzt, sonst hielte das Gerät sie
+    /// für alt und überginge sie.
+    /// </summary>
+    private void SendReactions(ClientConnection client, IEnumerable<Message> rows) => Try(archive =>
+    {
+        if (!client.Has("message-tags")) return;
+        foreach (var m in rows)
+            foreach (var (nick, emoji) in archive.Reactions(m.Target, m.MessageId))
+            {
+                var from = IsMe(nick) ? Self : $"{nick}!{nick}@{ServerName}";
+                var target = _features.IsChannel(m.Target) || IsMe(nick) ? m.Target : Nick;
+                client.Send($":{from} TAGMSG {target}", tags: [$"+reply={m.MessageId}", $"+draft/react={emoji}"]);
+            }
     });
 
     /// <summary>
