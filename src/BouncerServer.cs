@@ -201,7 +201,7 @@ public sealed partial class BouncerServer
     /// <summary>Ein hinterlegtes Zertifikat ersetzt das Passwort.</summary>
     /// <param name="login">Nutzer und Netz als "nutzer/netz" und das Passwort, beides darf bei einem Zertifikat leer sein.</param>
     /// <returns>Nutzer und Netz oder null bei falscher Anmeldung.</returns>
-    public async Task<(string User, Network Network)?> LoginAsync(IPAddress remote, string fingerprint, (string Login, string Password) login, CancellationToken ct)
+    public async Task<(string User, Network? Network)?> LoginAsync(IPAddress remote, string fingerprint, (string Login, string Password) login, CancellationToken ct)
     {
         // "nutzer/netz@gerät": Der Gerätename ist wie bei soju erlaubt und wird noch nicht gebraucht.
         var parts = login.Login.Split('@')[0].Split('/', 2);
@@ -219,6 +219,8 @@ public sealed partial class BouncerServer
             return null;
         }
 
+        // Ohne ein einziges Netz meldet er sich an, um das erste anzulegen.
+        if (user.Networks.Count == 0) return (user.User.Name, null);
         var name = parts.Length > 1 ? parts[1] : user.Networks.ContainsKey(parts[0]) ? parts[0] : "";
         var network = name.Length > 0 ? user.Networks.GetValueOrDefault(name) : user.Networks.Count == 1 ? user.Networks.Values.First() : null;
         if (network is null) Log.Write(T("{0}: unbekanntes Netz von {1}", user.User.Name, remote));

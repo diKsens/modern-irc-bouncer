@@ -20,7 +20,7 @@ public sealed partial class BouncerServer
         public readonly StringBuilder Text = new();
     }
 
-    public void Admin(ClientConnection client, Network current, string text)
+    public void Admin(ClientConnection client, Network? current, string nick, string text)
     {
         var parts = text.Split(' ', 4);
         if (parts.Length != 4 || parts[1].Length is 0 or > 20 || parts[2] is not ("0" or "1")) return;
@@ -34,7 +34,7 @@ public sealed partial class BouncerServer
         if (request.Text.Length + chunk.Length > MaxRequest)
         {
             request.Id = "";
-            Answer(client, current, id, Failure(T("Die Anfrage ist zu groß.")));
+            Answer(client, nick, id, Failure(T("Die Anfrage ist zu groß.")));
             return;
         }
         request.Text.Append(chunk);
@@ -57,18 +57,19 @@ public sealed partial class BouncerServer
             Log.Write(ex.Message);
             answer = Failure(T("Der Bouncer konnte nicht speichern: {0}", ex.Message));
         }
-        Answer(client, current, id, answer);
+        // Ein Netz kann sich beim Ändern umbenannt haben, sein Nick bleibt.
+        Answer(client, current?.Nick ?? nick, id, answer);
     }
 
     private static JsonObject Failure(string error) => new() { ["ok"] = false, ["error"] = error };
 
-    private static void Answer(ClientConnection client, Network current, string id, JsonObject answer)
+    private static void Answer(ClientConnection client, string nick, string id, JsonObject answer)
     {
         var json = answer.ToJsonString(); // Reines ASCII, so lässt sich überall trennen.
         for (var i = 0; i < json.Length; i += ChunkLength)
         {
             var more = i + ChunkLength < json.Length ? 1 : 0;
-            client.Send($":{Network.Module}!modernirc@{Network.ServerName} PRIVMSG {current.Nick} :ADMIN {id} {more} {json.Substring(i, Math.Min(ChunkLength, json.Length - i))}");
+            client.Send($":{Network.Module}!modernirc@{Network.ServerName} PRIVMSG {nick} :ADMIN {id} {more} {json.Substring(i, Math.Min(ChunkLength, json.Length - i))}");
         }
     }
 
@@ -103,8 +104,8 @@ public sealed partial class BouncerServer
                 break;
             case "removeNetwork":
                 var doomed = Found();
-                // Ohne Netz gibt es keine Anmeldung mehr, also auch kein addnetwork.
-                if (_users[user].Networks.Count == 1) throw new InvalidDataException(T("Das letzte Netz lässt sich nicht entfernen, sonst könntest du dich nicht mehr anmelden. Lege zuerst ein anderes an."));
+                // Die Einträge im Client hängen an einem Netz, das letzte bleibt deshalb.
+                if (_users[user].Networks.Count == 1) throw new InvalidDataException(T("Das letzte Netz lässt sich nicht entfernen. Lege zuerst ein anderes an."));
                 Change(user, networks => networks.Remove(NodeOf(networks, doomed.Name)));
                 break;
             case "reconnect":
