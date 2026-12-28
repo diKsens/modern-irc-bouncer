@@ -59,12 +59,17 @@ public sealed class ClientTests : IAsyncLifetime
         var second = await Friend(host, port, stranger, channel);
         await first.Say($"PRIVMSG {channel} :zwei");
         await second.Say($"PRIVMSG {bot} :privat zwei");
-        await Task.Delay(1000, _stop.Token);
+        await first.Say($"TOPIC {channel} :neues Topic");
+        // Was keine fünf Sekunden alt ist, hält der Client noch für gerade eben geschehen.
+        await Task.Delay(6000, _stop.Token);
         proxy.Cut(block: false);
 
         await Wait("A holt Verpasstes nach", () => Count(a, channel, "zwei") >= 1 && Count(a, stranger, "privat zwei") >= 1);
         await Task.Delay(1500, _stop.Token);
         Assert.Equal((1, 1, 1, 1), (Count(a, channel, "eins"), Count(a, channel, "zwei"), Count(a, friend, "privat eins"), Count(a, stranger, "privat zwei")));
+
+        // Der Topic-Wechsel kommt als Zeile nach, nicht nur als neuer Stand (daraus entsteht der Eintrag im Posteingang).
+        await Wait("A sieht den Topic-Wechsel", () => Chat(a, channel)!.Lines.ToArray().Count(l => l.IsTopic && l.IsReplayed && l.Text.Contains("neues Topic")) == 1);
 
         // Ein neues Gerät findet Channel und private Chats.
         var b = Device(server.Port);

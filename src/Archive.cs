@@ -152,6 +152,9 @@ public sealed partial class Archive : IDisposable
         WHERE place <= $1 ORDER BY id
         """, after, perChat);
 
+    public Message? TopicSince(string target, long after) =>
+        Read("SELECT id, time, target, nick, kind, text, host, msgid FROM messages WHERE kind = 'topic' AND key = $0 AND id > $1 ORDER BY id DESC LIMIT 1", target.ToLowerInvariant(), after).FirstOrDefault();
+
     // ---- Suchen ----
 
     /// <summary>Die neuesten Nachrichten, die alle Wörter enthalten.</summary>

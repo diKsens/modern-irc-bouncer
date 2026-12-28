@@ -95,9 +95,13 @@ public sealed partial class Network : IDisposable
 
             foreach (var room in _rooms.Values) Describe(client, room);
             // Ohne Netz sind die Channels noch nicht betreten, dann beim nächsten Mal.
-            // Wer chathistory kann, holt sich das Verpasste selbst.
+            // Wer chathistory kann, holt sich das Verpasste selbst, nur Topic-Wechsel stehen dort nicht.
             // Skripte sollen nie auf Altes reagieren.
-            if (_registered && !client.IsScript && !client.Has("draft/chathistory")) Replay(client);
+            if (_registered && !client.IsScript)
+            {
+                if (client.Has("draft/chathistory")) ReplayTopics(client);
+                else Replay(client);
+            }
             _clients.Add(client);
             if (_upstream.Contains(Caps.Redaction)) OfferRedaction(client);
             UpdateAway();
