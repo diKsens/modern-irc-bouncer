@@ -41,6 +41,7 @@ public sealed partial class Archive : IDisposable
             CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, target TEXT NOT NULL,
                 key TEXT NOT NULL, nick TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, plain TEXT NOT NULL, keep INTEGER NOT NULL, host TEXT NOT NULL, msgid TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS messages_key ON messages(key, time, id);
+            CREATE INDEX IF NOT EXISTS messages_chat ON messages(key, id);
             CREATE INDEX IF NOT EXISTS messages_time ON messages(time);
             CREATE INDEX IF NOT EXISTS messages_msgid ON messages(msgid);
             CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -144,10 +145,23 @@ public sealed partial class Archive : IDisposable
             target.ToLowerInvariant(), low?.Time ?? long.MinValue, low?.Id ?? 0, high?.Time ?? long.MaxValue, high?.Id ?? long.MaxValue, limit);
     }
 
+    /// <summary>
+    /// Alle Gespräche, je eine Zeile "key". Springt im Index von Gespräch zu Gespräch, statt jede Nachricht zu lesen.
+    /// </summary>
+    private const string Chats = """
+        WITH RECURSIVE chats(key) AS (SELECT min(key) FROM messages
+            UNION ALL SELECT (SELECT min(key) FROM messages WHERE key > chats.key) FROM chats WHERE key IS NOT NULL)
+        """;
+
     /// <summary>Gespräche, deren letzte Nachricht in diesem Zeitraum liegt.</summary>
     public List<(string Target, long Time)> Targets(long from, long to, int limit)
     {
-        using var command = Command("SELECT target, max(time) AS last FROM messages WHERE keep = 1 AND kind <> 'topic' GROUP BY key HAVING last > $0 AND last < $1 ORDER BY last DESC LIMIT $2", from, to, limit);
+        using var command = Command($"""
+            {Chats}
+            SELECT m.target, m.time FROM chats JOIN messages m ON m.id =
+                (SELECT id FROM messages WHERE key = chats.key AND keep = 1 AND kind <> 'topic' ORDER BY time DESC, id DESC LIMIT 1)
+            WHERE m.time > $0 AND m.time < $1 ORDER BY m.time DESC LIMIT $2
+            """, from, to, limit);
         using var reader = command.ExecuteReader();
         var targets = new List<(string, long)>();
         while (reader.Read()) targets.Add((reader.GetString(0), reader.GetInt64(1)));
@@ -176,10 +190,11 @@ public sealed partial class Archive : IDisposable
     public void SetSeen(string device, long id) => Execute("INSERT OR REPLACE INTO seen VALUES ($0, $1)", device, id);
 
     /// <summary>Was nach <paramref name="after"/> kam, je Gespräch höchstens die neuesten <paramref name="perChat"/>, älteste zuerst. Mit dem Originaltext.</summary>
-    public List<Message> Since(long after, int perChat) => Read("""
-        SELECT id, time, target, nick, kind, text, host, msgid FROM
-            (SELECT *, row_number() OVER (PARTITION BY key ORDER BY id DESC) AS place FROM messages WHERE id > $0)
-        WHERE place <= $1 ORDER BY id
+    public List<Message> Since(long after, int perChat) => Read($"""
+        {Chats}
+        SELECT m.id, m.time, m.target, m.nick, m.kind, m.text, m.host, m.msgid FROM chats JOIN messages m ON m.id IN
+            (SELECT id FROM messages WHERE key = chats.key AND id > $0 ORDER BY id DESC LIMIT $1)
+        ORDER BY m.id
         """, after, perChat);
 
     public Message? TopicSince(string target, long after) =>
