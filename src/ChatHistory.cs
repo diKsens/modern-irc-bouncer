@@ -112,6 +112,7 @@ public sealed partial class Network
             {
                 foreach (var row in rows) SendStored(client, row, tag);
             });
+            SendReactions(client, rows);
         });
     }
 

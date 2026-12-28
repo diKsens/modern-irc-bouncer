@@ -170,6 +170,35 @@ public sealed class ServerTests : IAsyncLifetime
         Assert.Contains("msgid=abc", seen);
         Assert.EndsWith("PRIVMSG #c :hallo", seen);
 
+        // Reaktionen stehen nicht im Verlauf des Netzes, der Bouncer reicht sie einem neuen Gerät nach.
+        // Der Client zeigt Reaktionen nur von Leuten, die im Channel sind.
+        await server.Send(":eva!e@h JOIN #c");
+        await server.Send("@+reply=abc;+draft/react=👍 :eva!e@h TAGMSG #c", "@+reply=abc;+draft/react=🎉 :eva!e@h TAGMSG #c",
+            "@+reply=abc;+draft/unreact=🎉 :eva!e@h TAGMSG #c", "@+reply=unbekannt;+draft/react=👍 :eva!e@h TAGMSG #c");
+        await device.Until("+reply=unbekannt");
+        var later = await Connect();
+        await later.Send("CAP REQ :message-tags server-time batch draft/chathistory", "PASS :anna/test:geheim123", "NICK a", "USER a 0 * :a", "CAP END");
+        await later.Until(" 366 ");
+        await later.Send("CHATHISTORY LATEST #c * 10");
+        await later.Until("BATCH -");
+        var reaction = await later.Until("TAGMSG #c");
+        Assert.Contains("+reply=abc;+draft/react=👍", reaction);
+        Assert.Contains(":eva!", reaction);
+        await later.Send("PING ende");
+        Assert.DoesNotContain("TAGMSG", await later.Until("PONG"));
+
+        // Der Client selbst setzt sie an die nachgeholte Zeile.
+        var session = new IrcClient.Core.IrcSession(new("127.0.0.1", _server.Port, false, "a") { ServerPassword = "anna/test:geheim123" });
+        _ = session.RunAsync();
+        bool Shown()
+        {
+            try { return session.Conversations.ToArray().SelectMany(c => c.Lines.ToArray()).Any(l => l.MessageId == "abc" && l.Reactions.Any(r => r.Emoji == "👍" && r.Nicks.Contains("eva"))); }
+            catch (InvalidOperationException) { return false; } // Liste ändert sich gerade.
+        }
+        for (var i = 0; i < 100 && !Shown(); i++) await Task.Delay(100, _stop.Token);
+        Assert.True(Shown());
+        await session.QuitAsync();
+
         await device.Send("REDACT #c abc");
         await server.Until("REDACT #c abc");
         await server.Send(":bot!b@h REDACT #c abc");
