@@ -12,6 +12,8 @@ public sealed partial class BouncerServer
 {
     private const int MaxConnections = 200;
     private const int MaxFailures = 5;
+    /// <summary>So viele noch nicht angemeldete Verbindungen darf eine Adresse gleichzeitig offen halten.</summary>
+    internal const int MaxPending = 40;
     private static readonly TimeSpan BlockTime = TimeSpan.FromMinutes(10);
 
     private BouncerConfig _config;
@@ -19,6 +21,7 @@ public sealed partial class BouncerServer
     private volatile Dictionary<string, (UserConfig User, Dictionary<string, Network> Networks)> _users = new(StringComparer.OrdinalIgnoreCase);
     private readonly ChannelStore _store;
     private readonly Dictionary<IPAddress, (int Failures, DateTime Since)> _failures = [];
+    private readonly Dictionary<IPAddress, int> _pending = [];
     private readonly SemaphoreSlim _hashing = new(2);
     private readonly SemaphoreSlim _connections = new(MaxConnections);
     private readonly string _unknownUserHash = Passwords.Hash(Guid.NewGuid().ToString());
@@ -61,9 +64,9 @@ public sealed partial class BouncerServer
     }
 
     /// <summary>Ein falscher Schlüssel zählt wie eine falsche Anmeldung.</summary>
-    public async Task RelayAsync(IPAddress remote, string token, Stream client)
+    public async Task RelayAsync(IPAddress remote, string token, Stream client, Action accepted)
     {
-        if (!IsBlocked(remote) && !await Relay.AttachAsync(token, client)) Failed(remote);
+        if (!IsBlocked(remote) && !await Relay.AttachAsync(token, client, accepted)) Failed(remote);
     }
 
     public bool UsesTls => _config.UsesTls;
@@ -117,14 +120,47 @@ public sealed partial class BouncerServer
         foreach (var network in Networks) network.Dispose();
     }
 
+    /// <summary>
+    /// Unter welcher Adresse gezählt wird. Bei IPv6 gehört einem Anschluss meist ein ganzes /64, sonst käme er mit
+    /// jeder neuen Adresse wieder von vorn.
+    /// </summary>
+    internal static IPAddress Source(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6) return address.MapToIPv4();
+        if (address.AddressFamily != AddressFamily.InterNetworkV6) return address;
+        var bytes = address.GetAddressBytes();
+        bytes.AsSpan(8).Clear();
+        return new IPAddress(bytes);
+    }
+
+    /// <returns>Gibt den Platz wieder frei, sobald die Verbindung angemeldet oder zu Ende ist. Null, wenn keiner frei ist.</returns>
+    private Action? Reserve(IPAddress remote)
+    {
+        var source = Source(remote);
+        lock (_pending)
+        {
+            var count = _pending.GetValueOrDefault(source);
+            if (count >= MaxPending) return null;
+            _pending[source] = count + 1;
+        }
+        var freed = 0;
+        return () =>
+        {
+            if (Interlocked.Exchange(ref freed, 1) != 0) return;
+            lock (_pending)
+                if (--_pending[source] == 0) _pending.Remove(source);
+        };
+    }
+
     private async Task ServeAsync(TcpClient client, CancellationToken ct)
     {
+        Action? release = null;
         try
         {
             using (client)
             {
                 var remote = ((IPEndPoint)client.Client.RemoteEndPoint!).Address;
-                if (IsBlocked(remote)) return;
+                if (IsBlocked(remote) || (release = Reserve(remote)) is null) return;
                 Stream stream = client.GetStream();
                 var fingerprint = "";
                 if (_config.UsesTls)
@@ -146,7 +182,7 @@ public sealed partial class BouncerServer
                 }
                 await using (stream)
                 {
-                    var session = new ClientConnection(stream, remote, fingerprint, this);
+                    var session = new ClientConnection(stream, remote, fingerprint, this) { Accepted = release };
                     lock (_sessions) _sessions.Add(session);
                     try { await session.RunAsync(ct); }
                     finally
@@ -158,7 +194,11 @@ public sealed partial class BouncerServer
         }
         catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or OperationCanceledException or ObjectDisposedException) { }
         catch (Exception ex) when (ex is UnauthorizedAccessException or System.Text.Json.JsonException) { Log.Write(ex.Message); }
-        finally { _connections.Release(); }
+        finally
+        {
+            release?.Invoke();
+            _connections.Release();
+        }
     }
 
     /// <summary>Lädt das Zertifikat neu, wenn sich die Datei geändert hat, etwa nach der Verlängerung durch Let's Encrypt.</summary>
@@ -189,6 +229,7 @@ public sealed partial class BouncerServer
 
     private bool IsBlocked(IPAddress address)
     {
+        address = Source(address);
         lock (_failures)
         {
             if (!_failures.TryGetValue(address, out var entry)) return false;
@@ -244,8 +285,12 @@ public sealed partial class BouncerServer
     {
         lock (_failures)
         {
-            var count = _failures.TryGetValue(remote, out var entry) ? entry.Failures : 0;
-            _failures[remote] = (count + 1, DateTime.UtcNow);
+            // Abgelaufene Einträge nicht endlos sammeln.
+            if (_failures.Count >= 10_000)
+                foreach (var old in _failures.Where(f => DateTime.UtcNow - f.Value.Since >= BlockTime).Select(f => f.Key).ToList()) _failures.Remove(old);
+            var source = Source(remote);
+            var count = _failures.TryGetValue(source, out var entry) ? entry.Failures : 0;
+            _failures[source] = (count + 1, DateTime.UtcNow);
         }
         Log.Write(T("Falsche Anmeldung von {0}", remote));
     }

@@ -315,8 +315,10 @@ public sealed partial class Network : IDisposable
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (OperationCanceledException) when (kick.IsCancellationRequested) { Report(T("Verbindet neu.")); }
-            catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or InvalidDataException or OperationCanceledException or ObjectDisposedException or ArgumentException)
+            // Alles fangen: Sonst bliebe das Netz nach einer unerwarteten Zeile bis zum Neustart stumm.
+            catch (Exception ex)
             {
+                if (ex is not (IOException or SocketException or AuthenticationException or OperationCanceledException)) Log.Write($"{_id}: {ex}");
                 Report(ex is OperationCanceledException ? T("Zeitüberschreitung.") : ex.Message);
             }
 
@@ -397,6 +399,8 @@ public sealed partial class Network : IDisposable
             {
                 alive.CancelAfter(DeadAfter);
                 if (IrcMessage.Parse(line) is not { } m) continue;
+                // Unter diesen Namen spricht nur der Bouncer selbst. Ein Server im Netz darf sich nicht dafür ausgeben.
+                if (m.Nick is { } speaker && (speaker.Equals(Module, StringComparison.OrdinalIgnoreCase) || speaker.Equals(Commands.Target, StringComparison.OrdinalIgnoreCase))) continue;
                 switch (m.Command)
                 {
                     case "PING": await Direct($"PONG :{m.Last}"); continue;

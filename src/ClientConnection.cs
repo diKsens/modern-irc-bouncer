@@ -13,6 +13,9 @@ public sealed partial class ClientConnection(Stream stream, IPAddress remote, st
     /// <summary>Die Skripte des Bouncers hängen wie ein Gerät am Netz, zählen aber nicht als eines.</summary>
     public bool IsScript => script is not null;
     private const int MaxLine = 8192;
+    /// <summary>Mehr braucht keine Anmeldung. Sonst ließe sich ohne Passwort mit Antworten der Speicher füllen.</summary>
+    private const int MaxRegistrationLines = 64;
+    private const int MaxPingEcho = 200;
     private static readonly UTF8Encoding StrictUtf8 = new(false, throwOnInvalidBytes: true);
     private const int Backlog = 20_000;
     private static readonly TimeSpan RegistrationLimit = TimeSpan.FromSeconds(30);
@@ -48,6 +51,9 @@ public sealed partial class ClientConnection(Stream stream, IPAddress remote, st
     /// <summary>Ob das Gerät später angebotene Fähigkeiten versteht (CAP 302).</summary>
     public bool TakesNewCaps { get; private set; }
 
+    /// <summary>Wird gerufen, sobald die Verbindung angemeldet ist.</summary>
+    public Action? Accepted { get; init; }
+
     public void Close() => _closed.Cancel();
 
     /// <summary>Trennt, liefert aber noch aus, was schon unterwegs ist.</summary>
@@ -80,12 +86,14 @@ public sealed partial class ClientConnection(Stream stream, IPAddress remote, st
         idle.CancelAfter(RegistrationLimit);
         try
         {
+            var lines = 0;
             await foreach (var line in ReadAsync(idle.Token))
             {
+                if (network is null && !_setup && ++lines > MaxRegistrationLines) break;
                 if (network is not null || _setup) idle.CancelAfter(IdleLimit);
                 if (IrcMessage.Parse(line) is not { } m) continue;
                 if (m.Command == "QUIT") break; // Nur dieses Gerät geht, der Bouncer bleibt im Netz.
-                if (m.Command == "PING") Send($":{Network.ServerName} PONG {Network.ServerName} :{m.Last}");
+                if (m.Command == "PING") Send($":{Network.ServerName} PONG {Network.ServerName} :{(m.Last.Length > MaxPingEcho ? m.Last[..MaxPingEcho] : m.Last)}");
                 else if (m.Command == "PONG") continue;
                 else if (_setup) OnSetupLine(m);
                 else if (network is null)
@@ -102,7 +110,7 @@ public sealed partial class ClientConnection(Stream stream, IPAddress remote, st
                     else if (m.Command == "RELAY")
                     {
                         // Ab hier gehört die Leitung der Weiterleitung. Gelesen wird von hier nicht mehr.
-                        await server.RelayAsync(remote, m[0], stream);
+                        await server.RelayAsync(remote, m[0], stream, () => Accepted?.Invoke());
                         break;
                     }
                     else if (m.Command == "PAIR")
@@ -119,6 +127,7 @@ public sealed partial class ClientConnection(Stream stream, IPAddress remote, st
                             Send($":{Network.ServerName} 464 {_nick} :{T("Anmeldung abgelehnt. Erwartet wird nutzer/netz:passwort oder ein hinterlegtes Zertifikat.")}");
                             break;
                         }
+                        Accepted?.Invoke();
                         (_account, var joined) = found;
                         Network = network = joined;
                         // Das Zertifikat kennt das Gerät am besten, sonst der Name aus "nutzer/netz@gerät".

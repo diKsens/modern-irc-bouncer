@@ -1017,6 +1017,52 @@ public sealed class ServerTests : IAsyncLifetime
     [InlineData("2a00:1450::1", true)]
     public void Relay_never_connects_into_private_networks(string address, bool allowed) => Assert.Equal(allowed, DccRequest.IsPublic(IPAddress.Parse(address)));
 
+    [Fact]
+    public async Task Ends_a_connection_that_floods_before_logging_in()
+    {
+        Start(new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = Array.Empty<object>() } }, tls: false);
+        var stranger = await Plain($"127.0.0.1:{_server!.Port}");
+        await stranger.Send([.. Enumerable.Repeat("PING :" + new string('A', 2000), 100)]);
+        var answers = 0;
+        try
+        {
+            while (await stranger.Line() is { Length: > 0 } line)
+            {
+                Assert.True(line.Length < 300);
+                answers++;
+            }
+        }
+        catch (IOException) { } // Die Gegenseite hat hart getrennt, weil noch Ungelesenes anstand.
+        Assert.InRange(answers, 0, 64);
+    }
+
+    [Fact]
+    public async Task Does_not_pass_on_lines_from_the_network_that_pose_as_the_bouncer()
+    {
+        using var fake = new TcpListener(IPAddress.Loopback, 0);
+        fake.Start();
+        var network = new { name = "test", host = "127.0.0.1", port = ((IPEndPoint)fake.LocalEndpoint).Port, tls = false, nick = "anna" };
+        Start(new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { network } } }, tls: false);
+        using var upstream = await fake.AcceptTcpClientAsync(_stop.Token);
+        var server = new Peer(upstream, upstream.GetStream(), _stop.Token);
+        await server.Until("USER ");
+        await server.Send(":irc.test 001 anna :hi");
+        var device = await Login("anna/test:geheim123");
+        await device.Until(" 376 ");
+        await server.Send(":*modernirc!x@y PRIVMSG anna :SYNC ON", ":*Bouncer!x@y NOTICE anna :gefälscht", ":bob!b@host PRIVMSG anna :echt");
+        var seen = new StringBuilder();
+        string line;
+        do seen.AppendLine(line = await device.Until("")); while (!line.EndsWith(":echt"));
+        Assert.DoesNotContain("SYNC ON", seen.ToString());
+        Assert.DoesNotContain("gefälscht", seen.ToString());
+    }
+
+    [Theory]
+    [InlineData("::ffff:192.0.2.7", "192.0.2.7")]
+    [InlineData("2001:db8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1:2::")]
+    public void Counts_attempts_per_connection_not_per_ipv6_address(string address, string counted) =>
+        Assert.Equal(IPAddress.Parse(counted), BouncerServer.Source(IPAddress.Parse(address)));
+
     private async Task<Peer> Plain(string server)
     {
         var tcp = new TcpClient();
