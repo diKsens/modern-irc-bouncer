@@ -70,6 +70,19 @@ public sealed partial class Network
         client.CaughtUp = true;
     });
 
+    /// <summary>
+    /// Je Channel der letzte Topic-Wechsel, den das Gerät verpasst hat. Ein neues Gerät hat nichts verpasst.
+    /// Läuft unter <see cref="_gate"/>.
+    /// </summary>
+    private void ReplayTopics(ClientConnection client) => Try(archive =>
+    {
+        if (archive.Seen(client.DeviceId) is { } seen)
+            foreach (var room in _rooms.Values)
+                // Ein anderer Text heißt, das Topic wurde geändert, ohne dass der Bouncer es sah.
+                if (archive.TopicSince(room.Name, seen) is { } change && change.Text == room.Topic) SendStored(client, change, []);
+        client.CaughtUp = true;
+    });
+
     private void Reply(ClientConnection client, string text) => client.Send($":{Module}!modernirc@{ServerName} PRIVMSG {Nick} :{text}");
 
     /// <summary>Befehle an "*modernirc". Läuft unter <see cref="_gate"/>.</summary>
