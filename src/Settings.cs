@@ -14,6 +14,11 @@ public sealed partial class Network
             if (JsonSerializer.Serialize(old) == JsonSerializer.Serialize(next)) return;
             static string Connection(NetworkConfig c) => JsonSerializer.Serialize(new { c.Host, c.Port, c.Tls, c.Fallbacks, c.ServerPassword, c.Account, c.AccountPassword, c.RealName });
             _config = next;
+            if (next.Enabled != old.Enabled)
+            {
+                if (!next.Enabled) Notice(T("{0} wurde auf dem Server getrennt.", next.Name));
+                Reconnect();
+            }
 
             foreach (var channel in next.Channels.Except(old.Channels)) Join(channel, "");
             foreach (var channel in old.Channels.Except(next.Channels)) Part(channel);
@@ -55,6 +60,20 @@ public sealed partial class Network
         }
     }
 
+    /// <summary>Der Stand für "status" auf der Kommandozeile.</summary>
+    public JsonObject State()
+    {
+        lock (_gate)
+            return new()
+            {
+                ["name"] = _config.Name, ["enabled"] = _config.Enabled, ["online"] = _registered, ["nick"] = Nick,
+                ["server"] = _registered ? $"{_server.Host}:{_server.Port}" : $"{_config.Host}:{_config.Port}",
+                ["channels"] = _rooms.Count, ["devices"] = _clients.Count(c => !c.IsScript),
+                ["lastError"] = LastError is { } error ? error.Text : null,
+                ["lastErrorTime"] = LastError is { } when ? when.Time.ToString("O") : null,
+            };
+    }
+
     /// <summary>Der Stand für das Fenster im Client. Ohne Passwörter und Schlüssel.</summary>
     public JsonObject Describe()
     {
@@ -63,7 +82,7 @@ public sealed partial class Network
             var channels = _wanted.Keys.Concat(_rooms.Values.Select(r => r.Name)).DistinctBy(_features.Fold).Order(StringComparer.OrdinalIgnoreCase);
             return new()
             {
-                ["name"] = _config.Name, ["host"] = _config.Host, ["port"] = _config.Port, ["tls"] = _config.Tls,
+                ["name"] = _config.Name, ["enabled"] = _config.Enabled, ["host"] = _config.Host, ["port"] = _config.Port, ["tls"] = _config.Tls,
                 ["fallbacks"] = new JsonArray([.. _config.Fallbacks.Select(f => (JsonNode)new JsonObject { ["host"] = f.Host, ["port"] = f.Port, ["tls"] = f.Tls })]),
                 ["nick"] = Nick, ["realName"] = _config.RealName, ["account"] = _config.Account,
                 ["hasAccountPassword"] = _config.AccountPassword.Length > 0, ["hasServerPassword"] = _config.ServerPassword.Length > 0,

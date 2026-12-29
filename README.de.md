@@ -43,7 +43,7 @@ Im Client pro Netz einen Servereintrag mit der Adresse des Bouncers und TLS anle
 
 ## Gerät koppeln
 
-`docker compose exec bouncer dotnet /app/modern-irc-bouncer.dll pair /data/bouncer.json anna` gibt einen Code aus, der einmal und 10 Minuten lang gilt. Im Modern IRC Client unter „Netze“ > „Mit Bouncer koppeln“ Adresse, Port und Code eingeben. Der Client erzeugt sein Zertifikat und legt pro Netz einen Eintrag an. Ein Passwort braucht es nicht.
+`docker compose exec bouncer bouncer pair anna` gibt einen Code aus, der einmal und 10 Minuten lang gilt. Im Modern IRC Client unter „Netze“ > „Mit Bouncer koppeln“ Adresse, Port und Code eingeben. Der Client erzeugt sein Zertifikat und legt pro Netz einen Eintrag an. Ein Passwort braucht es nicht.
 
 Aus einem verbundenen Client: `/msg *bouncer pair` (neuer Code), `devices` (Liste), `revoke <name>` (verlorenes Gerät sperren).
 
@@ -59,6 +59,31 @@ docker compose run --rm bouncer cert /data/bouncer.json anna
 Ohne Netz legt `adduser /data/bouncer.json anna` nur den Nutzer an. Kopple den Client (den Code gibt `pair /data/bouncer.json anna`) oder melde dich als `anna` an und lege das erste Netz unter „Bouncer verwalten“ oder mit `/msg *bouncer addnetwork` an. Mit Passwort statt Koppeln: SASL mit dem Benutzerkonto `anna`.
 
 `cert` erzeugt `data/client-certs/anna.pem` mit Zertifikat und Schlüssel und hinterlegt es sofort. Kopiere die Datei auf deinen Rechner und importiere sie in Modern IRC Client im Verbindungsdialog mit „Zertifikat importieren“, dazu als Benutzerkonto `anna/libera` und SASL an. Lösche die Datei danach auf dem Server. Ein vorhandenes Zertifikat trägst du mit `trust /data/bouncer.json anna <Fingerabdruck>` ein, gesperrt wird jedes mit `/msg *bouncer revoke <name>`.
+
+## Verwalten auf der Kommandozeile
+
+Im Container heißt die Kommandozeile `bouncer`, die Konfiguration muss man dort nicht angeben:
+
+```sh
+docker compose exec bouncer bouncer status    # Netze, verbundene Geräte, letzte Fehler
+docker compose exec bouncer bouncer help      # alle Befehle
+```
+
+| Bereich | Befehle |
+|---|---|
+| Überblick | `status` |
+| Nutzer | `users`, `adduser`, `deluser`, `passwd`, `pair`, `devices`, `revoke`, `cert`, `trust`, `scripts <nutzer> on\|off` |
+| Netze | `networks`, `addnetwork`, `delnetwork`, `connect`, `disconnect`, `reconnect` |
+| Skripte | `scripts <nutzer>/<netz> [list\|start <datei>\|stop <datei>\|reload]` |
+| Wartung | `check`, `backup`, `restore`, `hash`, `fingerprint`, `version` |
+
+- `status`, `reconnect` und die Skriptbefehle fragen den laufenden Bouncer (Socket `data/control.sock`). Alles andere ändert die Dateien, das geht auch, wenn er steht.
+- `disconnect` hält ein Netz getrennt, auch über Neustarts, bis `connect` kommt.
+- `deluser` löscht keine Nachrichten: Archiv, Skripte und Einstellungen wandern nach `data/removed/`.
+- `backup` schreibt nach `data/backups/`. Darin stehen Passwörter und Schlüssel. Zurückspielen nur bei angehaltenem Bouncer: `docker compose stop bouncer`, dann `docker compose run --rm bouncer restore /data/backups/<datei>`, dann `docker compose up -d`. Der bisherige Stand bleibt unter `data/before-restore-…`.
+- `--json` gibt die Antwort für eigene Skripte aus.
+- Die Ausgabe ist englisch. Für Deutsch in `compose.yml` beim Dienst `environment: { LANG: de_DE.UTF-8 }` eintragen.
+- Ohne Docker: `modern-irc-bouncer status data/bouncer.json`, oder die Variable `MODERNIRC_CONFIG` setzen.
 
 ## Client-Zertifikat von Hand
 
@@ -134,7 +159,7 @@ Modern IRC Client kann diese Skripte hochladen, bearbeiten, löschen, starten, a
 modern-irc-bouncer scripts bouncer.json <nutzer> on
 ```
 
-Mit Docker: `docker compose exec bouncer dotnet /app/modern-irc-bouncer.dll scripts /data/bouncer.json <nutzer> on`. Aus dem Client hochgeladene Skripte bleiben angehalten, bis du sie startest.
+Mit Docker: `docker compose exec bouncer bouncer scripts <nutzer> on`. Aus dem Client hochgeladene Skripte bleiben angehalten, bis du sie startest.
 
 Du kannst Dateien weiterhin selbst in den gemounteten Ordner `data/scripts/<nutzer>/<netz>/` legen; sie laufen ohne die Freigabe oben und erscheinen im Client. Damit der Client sie auch ändern kann, müssen die Ordner dem Nutzer des Containers gehören (`sudo chown -R 1654 data/scripts`).
 

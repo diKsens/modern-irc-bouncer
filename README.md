@@ -43,7 +43,7 @@ Add one server entry per network in your client, pointing at the bouncer, with T
 
 ## Pair a device
 
-`docker compose exec bouncer dotnet /app/modern-irc-bouncer.dll pair /data/bouncer.json anna` prints a code that works once, for 10 minutes. In Modern IRC Client choose "Networks" > "Pair with a bouncer" and enter address, port and code. The client creates its certificate and adds one entry per network. No password is needed.
+`docker compose exec bouncer bouncer pair anna` prints a code that works once, for 10 minutes. In Modern IRC Client choose "Networks" > "Pair with a bouncer" and enter address, port and code. The client creates its certificate and adds one entry per network. No password is needed.
 
 From a connected client: `/msg *bouncer pair` (new code), `devices` (list), `revoke <name>` (lock out a lost device).
 
@@ -59,6 +59,30 @@ docker compose run --rm bouncer cert /data/bouncer.json anna
 Without a network, `adduser /data/bouncer.json anna` only creates the user. Pair the client (`pair /data/bouncer.json anna` gives the code) or log in as `anna`, then add the first network under “Manage bouncer” or with `/msg *bouncer addnetwork`. With a password instead of pairing, use SASL with the account `anna`.
 
 `cert` creates `data/client-certs/anna.pem` with certificate and key and registers it right away. Copy the file to your computer and import it in Modern IRC Client in the connection dialog with “Import certificate”, with `anna/libera` as account and SASL on. Then delete the file on the server. Register an existing certificate with `trust /data/bouncer.json anna <fingerprint>`; revoke any of them with `/msg *bouncer revoke <name>`.
+
+## Command line administration
+
+Inside the container the command line is called `bouncer`, no configuration path needed:
+
+```sh
+docker compose exec bouncer bouncer status    # networks, connected devices, last errors
+docker compose exec bouncer bouncer help      # all commands
+```
+
+| Area | Commands |
+|---|---|
+| Overview | `status` |
+| Users | `users`, `adduser`, `deluser`, `passwd`, `pair`, `devices`, `revoke`, `cert`, `trust`, `scripts <user> on\|off` |
+| Networks | `networks`, `addnetwork`, `delnetwork`, `connect`, `disconnect`, `reconnect` |
+| Scripts | `scripts <user>/<network> [list\|start <file>\|stop <file>\|reload]` |
+| Maintenance | `check`, `backup`, `restore`, `hash`, `fingerprint`, `version` |
+
+- `status`, `reconnect` and the script commands ask the running bouncer (socket `data/control.sock`). Everything else changes the files and also works while it is stopped.
+- `disconnect` keeps a network disconnected, across restarts too, until `connect`.
+- `deluser` deletes no messages: archive, scripts and settings move to `data/removed/`.
+- `backup` writes to `data/backups/`. It contains passwords and keys. Restore only while the bouncer is stopped: `docker compose stop bouncer`, then `docker compose run --rm bouncer restore /data/backups/<file>`, then `docker compose up -d`. The previous state stays in `data/before-restore-…`.
+- `--json` prints the answer for your own scripts.
+- Without Docker: `modern-irc-bouncer status data/bouncer.json`, or set `MODERNIRC_CONFIG`.
 
 ## Client certificate by hand
 
@@ -134,7 +158,7 @@ Modern IRC Client can upload, edit, delete, start, stop and reload these scripts
 modern-irc-bouncer scripts bouncer.json <user> on
 ```
 
-With Docker: `docker compose exec bouncer dotnet /app/modern-irc-bouncer.dll scripts /data/bouncer.json <user> on`. New scripts uploaded from the client stay stopped until you start them.
+With Docker: `docker compose exec bouncer bouncer scripts <user> on`. New scripts uploaded from the client stay stopped until you start them.
 
 You can still copy files into the mounted folder `data/scripts/<user>/<network>/` yourself; they run without the permission above and show up in the client. So that the client can change them too, the folders must belong to the container user (`sudo chown -R 1654 data/scripts`).
 
