@@ -117,10 +117,12 @@ public sealed partial class BouncerServer
                 try
                 {
                     Apply(BouncerConfig.Parse(File.ReadAllText(path)));
+                    _configError = null;
                     Log.Write(T("Konfiguration neu geladen."));
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
                 {
+                    _configError = ex.Message;
                     Log.Write(T("Konfiguration nicht übernommen: {0}", ex.Message));
                 }
             }

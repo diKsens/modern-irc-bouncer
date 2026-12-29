@@ -93,7 +93,7 @@ public sealed partial class BouncerServer
             _stopping = ct;
             foreach (var network in Networks) Run(network);
         }
-        var services = new List<Task> { Ident.RunAsync(ct), WatchConfigAsync(ct) };
+        var services = new List<Task> { Ident.RunAsync(ct), WatchConfigAsync(ct), ControlAsync(ct) };
         try
         {
             while (true)

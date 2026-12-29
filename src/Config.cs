@@ -44,6 +44,8 @@ public sealed class ServerAddress
 public sealed class NetworkConfig
 {
     public string Name { get; set; } = "";
+    /// <summary>Aus heißt getrennt: Der Bouncer verbindet dieses Netz nicht, Geräte erreichen Archiv und Einstellungen weiter.</summary>
+    public bool Enabled { get; set; } = true;
     public string Host { get; set; } = "";
     public int Port { get; set; } = 6697;
     public bool Tls { get; set; } = true;

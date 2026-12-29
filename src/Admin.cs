@@ -43,8 +43,7 @@ public static class Admin
     {
         var (root, users) = Load(configPath);
         var user = Find(users, name) ?? throw new InvalidDataException(T("Den Nutzer {0} gibt es nicht.", name));
-        foreach (var old in user.Select(p => p.Key).Where(k => k.Equals("manageScripts", StringComparison.OrdinalIgnoreCase)).ToList()) user.Remove(old);
-        if (allow) user["manageScripts"] = true;
+        Set(user, "manageScripts", allow ? true : null);
         Save(configPath, root);
     }
 
@@ -54,6 +53,56 @@ public static class Admin
         BouncerConfig.Parse(text); // Lieber gar nicht schreiben als eine Datei, mit der der Bouncer nicht startet.
         File.Copy(configPath, configPath + ".bak", overwrite: true);
         File.WriteAllText(configPath, text + "\n");
+    }
+
+    /// <returns>Der Name in der Schreibweise der Konfiguration.</returns>
+    public static string RemoveUser(string configPath, string name)
+    {
+        var (root, users) = Load(configPath);
+        var user = Find(users, name) ?? throw new InvalidDataException(T("Den Nutzer {0} gibt es nicht.", name));
+        var known = Get(user, "name")!.GetValue<string>();
+        users.Remove(user);
+        Save(configPath, root);
+        return known;
+    }
+
+    /// <param name="hash">Leer für die Anmeldung allein mit Zertifikat.</param>
+    public static void SetPassword(string configPath, string name, string hash)
+    {
+        var (root, users) = Load(configPath);
+        var user = Find(users, name) ?? throw new InvalidDataException(T("Den Nutzer {0} gibt es nicht.", name));
+        Set(user, "passwordHash", hash);
+        Save(configPath, root);
+    }
+
+    public static void RemoveNetwork(string configPath, string name, string network)
+    {
+        var (root, networks, node) = FindNetwork(configPath, name, network);
+        networks.Remove(node);
+        Save(configPath, root);
+    }
+
+    /// <summary>Trennt ein Netz dauerhaft oder verbindet es wieder. Der laufende Bouncer übernimmt das nach wenigen Sekunden.</summary>
+    public static void EnableNetwork(string configPath, string name, string network, bool enabled)
+    {
+        var (root, _, node) = FindNetwork(configPath, name, network);
+        Set(node, "enabled", enabled ? null : false);
+        Save(configPath, root);
+    }
+
+    private static (JsonObject Root, JsonArray Networks, JsonObject Network) FindNetwork(string configPath, string name, string network)
+    {
+        var (root, users) = Load(configPath);
+        var user = Find(users, name) ?? throw new InvalidDataException(T("Den Nutzer {0} gibt es nicht.", name));
+        if (Get(user, "networks") is not JsonArray networks || Find(networks, network) is not { } node)
+            throw new InvalidDataException(T("Dieses Netz gibt es nicht."));
+        return (root, networks, node);
+    }
+
+    private static void Set(JsonObject node, string key, JsonNode? value)
+    {
+        foreach (var old in node.Select(p => p.Key).Where(k => k.Equals(key, StringComparison.OrdinalIgnoreCase)).ToList()) node.Remove(old);
+        if (value is not null) node[key] = value;
     }
 
     public static bool HasUser(string configPath, string name) => Find(Load(configPath).Users, name) is not null;

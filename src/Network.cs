@@ -91,7 +91,8 @@ public sealed partial class Network : IDisposable
             else client.Send($":{ServerName} 001 {Nick} :{T("Willkommen beim Bouncer")}");
             if (client.Has("draft/chathistory")) client.Send($":{ServerName} 005 {Nick} CHATHISTORY={MaxHistory} MSGREFTYPES=timestamp,msgid :are supported by this server");
             client.Send($":{ServerName} 376 {Nick} :End of /MOTD command.");
-            if (!_registered) client.Notice(Nick, T("Der Bouncer ist gerade nicht mit {0} verbunden und versucht es weiter.", _config.Name));
+            if (!_registered) client.Notice(Nick, _config.Enabled ? T("Der Bouncer ist gerade nicht mit {0} verbunden und versucht es weiter.", _config.Name)
+                : T("{0} wurde auf dem Server getrennt.", _config.Name));
 
             foreach (var room in _rooms.Values) Describe(client, room);
             // Ohne Netz sind die Channels noch nicht betreten, dann beim nächsten Mal.
@@ -299,6 +300,7 @@ public sealed partial class Network : IDisposable
         {
             var started = DateTime.UtcNow;
             CancellationTokenSource kick;
+            if (await WaitWhileDisabledAsync(ct)) continue;
             lock (_gate)
             {
                 if (_kick.IsCancellationRequested) _kick = new();
@@ -344,6 +346,26 @@ public sealed partial class Network : IDisposable
         }
     }
 
+    /// <summary>Wartet, solange das Netz auf dem Server getrennt wurde, bis sich daran etwas ändert.</summary>
+    private async Task<bool> WaitWhileDisabledAsync(CancellationToken ct)
+    {
+        CancellationToken changed;
+        lock (_gate)
+        {
+            if (_config.Enabled) return false;
+            if (_kick.IsCancellationRequested) _kick = new();
+            changed = _kick.Token;
+            LastError = null;
+        }
+        using var both = CancellationTokenSource.CreateLinkedTokenSource(ct, changed);
+        try { await Task.Delay(Timeout.Infinite, both.Token); }
+        catch (OperationCanceledException) { }
+        return true;
+    }
+
+    /// <summary>Warum die Verbindung zuletzt nicht klappte, bis sie wieder steht.</summary>
+    public (DateTimeOffset Time, string Text)? LastError { get; private set; }
+
     private sealed class Forget(Action action) : IDisposable
     {
         public void Dispose() => action();
@@ -352,6 +374,7 @@ public sealed partial class Network : IDisposable
     private void Report(string reason)
     {
         Log.Write($"{_id}: {reason}");
+        lock (_gate) LastError = (DateTimeOffset.Now, reason);
         Notice(T("Verbindung zu {0} getrennt: {1}", _config.Name, reason));
     }
 
@@ -416,6 +439,7 @@ public sealed partial class Network : IDisposable
                     case "901" or "908": continue;
                     case "902" or "904" or "905" or "906":
                         Log.Write($"{_id}: {T("SASL-Anmeldung abgelehnt: {0}", m.Last)}");
+                        lock (_gate) LastError = (DateTimeOffset.Now, T("SASL-Anmeldung abgelehnt: {0}", m.Last));
                         Notice(T("SASL-Anmeldung abgelehnt: {0}", m.Last));
                         _saslDone = true;
                         await Direct("CAP END");
@@ -606,6 +630,7 @@ public sealed partial class Network : IDisposable
                 if (m.Command == "001")
                 {
                     _registered = true;
+                    LastError = null;
                     // Geräte, die schon warten, führen noch den alten Nick.
                     Rename(m[0]);
                 }

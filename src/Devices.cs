@@ -82,6 +82,18 @@ public sealed class DeviceStore(string folder)
         lock (_gate) return LoadDevices().GetValueOrDefault(user) ?? [];
     }
 
+    /// <summary>Vergisst alle Geräte und offenen Codes eines Nutzers, damit ein späterer mit gleichem Namen sie nicht erbt.</summary>
+    public void Forget(string user)
+    {
+        lock (_gate)
+        {
+            var all = LoadDevices();
+            if (all.Remove(user)) Write(_devices, all);
+            var codes = LoadCodes();
+            if (codes.RemoveAll(c => c.User.Equals(user, StringComparison.OrdinalIgnoreCase)) > 0) Write(_codes, codes);
+        }
+    }
+
     public bool Knows(string user, string fingerprint) => List(user).Any(d => d.Fingerprint == fingerprint);
 
     /// <returns>Das entfernte Gerät oder null.</returns>
