@@ -92,6 +92,17 @@ if (args is ["trust", var trustConfig, var trustUser, var shown, .. var label] &
     });
 }
 
+if (args is ["scripts", var scriptConfig, var scriptUser, "on" or "off"])
+{
+    return Manage(scriptConfig, () =>
+    {
+        Admin.AllowScripts(scriptConfig, scriptUser, args[3] == "on");
+        Console.WriteLine(args[3] == "on"
+            ? T("{0} darf jetzt Skripte verwalten. Sie laufen mit den Rechten des Bouncers und können alle seine Daten lesen.", scriptUser)
+            : T("{0} darf keine Skripte mehr verwalten. Vorhandene Skripte laufen weiter.", scriptUser));
+    });
+}
+
 if (args.Length > 1 || args is [['-', ..]])
 {
     Console.WriteLine($"""
@@ -100,6 +111,7 @@ if (args.Length > 1 || args is [['-', ..]])
           cert bouncer.json user [file.pem]                      {T("Client-Zertifikat erzeugen und hinterlegen")}
           trust bouncer.json user fingerprint|file.pem [name]    {T("Vorhandenes Zertifikat hinterlegen")}
           pair bouncer.json user                                 {T("Code zum Koppeln")}
+          scripts bouncer.json user on|off                       {T("Skripte aus dem Client verwalten erlauben")}
           hash                                                   {T("Passwort-Hash")}
           fingerprint certificate.pem
         """);

@@ -37,6 +37,11 @@ public static class Commands
             case "scripts" when words.Length == 2 && words[1] == "reload":
                 network.Scripts?.Reload();
                 return [T("Die Skripte werden neu geladen.")];
+            case "scripts" when words.Length == 3 && words[1] is "start" or "stop":
+                if (network.Scripts is not { } runner) goto default;
+                try { runner.SetActive(words[2], words[1] == "start"); }
+                catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { return [ex.Message]; }
+                return [words[1] == "start" ? T("{0} wird gestartet.", words[2]) : T("{0} ist angehalten.", words[2])];
             case "run" when words.Length >= 2:
                 var channel = words[1].Length > 0 && "#&+!".Contains(words[1][0]) ? words[1] : "";
                 var at = channel.Length > 0 ? 2 : 1;
@@ -51,7 +56,7 @@ public static class Commands
                 return files.Select(f => T("{0} von {1}, {2} Bytes, {3}", f.Name, f.Sender.Split('!')[0], f.Size, f.Received.ToLocalTime().ToString("yyyy-MM-dd HH:mm")));
             default:
                 return [.. BouncerServer.ManageHelp, "pair: " + T("neues Gerät koppeln"), "devices: " + T("gekoppelte Geräte"), "revoke <name>: " + T("Gerät sperren"),
-                    "accept [add|remove <nick|nick!user@host|account:name>]: " + T("Dateien ohne Gerät annehmen"), "files: " + T("angenommene Dateien"), "scripts [reload]: " + T("Skripte des Bouncers"), "run [#channel] <befehl> [text]: " + T("Befehl eines Skripts aufrufen")];
+                    "accept [add|remove <nick|nick!user@host|account:name>]: " + T("Dateien ohne Gerät annehmen"), "files: " + T("angenommene Dateien"), "scripts [reload|start <datei>|stop <datei>]: " + T("Skripte des Bouncers"), "run [#channel] <befehl> [text]: " + T("Befehl eines Skripts aufrufen")];
         }
     }
 }

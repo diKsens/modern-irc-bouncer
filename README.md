@@ -121,9 +121,22 @@ Scripts in `data/scripts/<user>/<network>/` (lower-case names) run inside the bo
 | --- | --- |
 | `/msg *bouncer scripts` | Loaded scripts and errors |
 | `/msg *bouncer scripts reload` | Reload after changes |
+| `/msg *bouncer scripts start\|stop file` | Start or stop one script, remembered across restarts |
 | `/msg *bouncer run #channel command text` | Run a command a script has added |
 
 Scripts do not react to what your own devices write and do not answer CTCP. Put each script in one place only, the bouncer or the client, or both will answer. **Scripts run with the bouncer's rights**: Python can read files and start programs there. Only add scripts you trust.
+
+### Managing scripts from the client
+
+Modern IRC Client can upload, edit, delete, start, stop and reload these scripts (“Manage bouncer”, tab “Scripts”). Uploading and editing is off by default, because scripts run with the bouncer's rights: whoever can upload one can read `bouncer.json`, every user's messages and anything else the bouncer can. Enable it on the server for people you trust that far:
+
+```
+modern-irc-bouncer scripts bouncer.json <user> on
+```
+
+With Docker: `docker compose exec bouncer dotnet /app/modern-irc-bouncer.dll scripts /data/bouncer.json <user> on`. New scripts uploaded from the client stay stopped until you start them.
+
+You can still copy files into the mounted folder `data/scripts/<user>/<network>/` yourself; they run without the permission above and show up in the client. So that the client can change them too, the folders must belong to the container user (`sudo chown -R 1654 data/scripts`).
 
 ## DCC relay
 

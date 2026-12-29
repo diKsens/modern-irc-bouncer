@@ -153,5 +153,19 @@
   "Noch kein Netz eingerichtet. Lege zuerst eines mit addnetwork an.": "No network set up yet. Add one with addnetwork first.",
   "Den Nutzer {0} gibt es schon.": "The user {0} already exists.",
   "Jetzt den Client koppeln (pair) und dort das erste Netz anlegen.": "Now pair the client (pair) and add the first network there.",
-  "Die alte Datei liegt als {0}.bak. Der laufende Bouncer übernimmt die Änderung nach wenigen Sekunden.": "The old file is kept as {0}.bak. A running bouncer picks up the change within a few seconds."
+  "Die alte Datei liegt als {0}.bak. Der laufende Bouncer übernimmt die Änderung nach wenigen Sekunden.": "The old file is kept as {0}.bak. A running bouncer picks up the change within a few seconds.",
+  "angehalten": "stopped",
+  "Mehr als {0} Skripte je Netz gehen nicht.": "No more than {0} scripts per network.",
+  "Ein Skriptname endet auf .py, .js oder .mrc, hat höchstens 64 Zeichen und keine Pfade.": "A script name ends in .py, .js or .mrc, has at most 64 characters and no paths.",
+  "Dieses Skript gibt es nicht.": "There is no such script.",
+  "Das Skript ist zu groß (höchstens {0} Zeichen).": "The script is too large (at most {0} characters).",
+  "Skripte verwalten ist für dich nicht freigeschaltet. Auf dem Server: modern-irc-bouncer scripts bouncer.json {0} on": "Managing scripts is not enabled for you. On the server: modern-irc-bouncer scripts bouncer.json {0} on",
+  "Ein Skript mit diesem Namen gibt es schon.": "There is already a script with this name.",
+  "{0}/{1}: Skript {2} gespeichert.": "{0}/{1}: script {2} saved.",
+  "{0}/{1}: Skript {2} gelöscht.": "{0}/{1}: script {2} deleted.",
+  "{0} wird gestartet.": "{0} is being started.",
+  "{0} ist angehalten.": "{0} is stopped.",
+  "{0} darf jetzt Skripte verwalten. Sie laufen mit den Rechten des Bouncers und können alle seine Daten lesen.": "{0} may now manage scripts. They run with the bouncer's rights and can read all of its data.",
+  "{0} darf keine Skripte mehr verwalten. Vorhandene Skripte laufen weiter.": "{0} may no longer manage scripts. Existing scripts keep running.",
+  "Skripte aus dem Client verwalten erlauben": "allow managing scripts from the client"
 }

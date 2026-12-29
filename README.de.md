@@ -121,9 +121,22 @@ Skripte in `data/scripts/<nutzer>/<netz>/` (Namen klein geschrieben) laufen im B
 | --- | --- |
 | `/msg *bouncer scripts` | Geladene Skripte und Fehler |
 | `/msg *bouncer scripts reload` | Nach Änderungen neu laden |
+| `/msg *bouncer scripts start\|stop datei` | Ein Skript starten oder anhalten, bleibt auch nach einem Neustart |
 | `/msg *bouncer run #channel befehl text` | Einen Befehl aufrufen, den ein Skript angelegt hat |
 
 Die Skripte reagieren nicht auf das, was deine eigenen Geräte schreiben, und beantworten kein CTCP. Lege jedes Skript nur an eine Stelle, in den Bouncer oder in den Client, sonst antworten beide. **Skripte laufen mit den Rechten des Bouncers**, Python kann dort Dateien lesen und Programme starten. Lege nur Skripte ab, denen du vertraust.
+
+### Skripte vom Client aus verwalten
+
+Modern IRC Client kann diese Skripte hochladen, bearbeiten, löschen, starten, anhalten und neu laden („Bouncer verwalten“, Reiter „Skripte“). Hochladen und Bearbeiten ist ab Werk aus, denn Skripte laufen mit den Rechten des Bouncers: Wer eines hochladen kann, kann `bouncer.json`, die Nachrichten aller Nutzer und alles lesen, was der Bouncer lesen kann. Schalte es auf dem Server nur für Leute frei, denen du so weit vertraust:
+
+```
+modern-irc-bouncer scripts bouncer.json <nutzer> on
+```
+
+Mit Docker: `docker compose exec bouncer dotnet /app/modern-irc-bouncer.dll scripts /data/bouncer.json <nutzer> on`. Aus dem Client hochgeladene Skripte bleiben angehalten, bis du sie startest.
+
+Du kannst Dateien weiterhin selbst in den gemounteten Ordner `data/scripts/<nutzer>/<netz>/` legen; sie laufen ohne die Freigabe oben und erscheinen im Client. Damit der Client sie auch ändern kann, müssen die Ordner dem Nutzer des Containers gehören (`sudo chown -R 1654 data/scripts`).
 
 ## DCC-Relais
 
