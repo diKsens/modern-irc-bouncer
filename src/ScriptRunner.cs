@@ -17,7 +17,13 @@ public sealed class ScriptRunner(BouncerServer server, Network network, string f
     private readonly PumpContext _context = new();
     private volatile bool _reload;
     private volatile Func<string, string, string, bool>? _run;
-    private volatile IReadOnlyList<string> _status = [];
+    private volatile IReadOnlyDictionary<string, string> _errors = new Dictionary<string, string>();
+    private readonly object _files = new();
+
+    /// <summary>Namen der angehaltenen Skripte, einer je Zeile. Keine Skriptsprache, wird also nie geladen.</summary>
+    private const string DisabledFile = ".disabled";
+    public const int MaxScriptLength = 100_000;
+    private const int MaxScripts = 100;
 
     public string Folder { get; } = folder;
 
@@ -25,7 +31,109 @@ public sealed class ScriptRunner(BouncerServer server, Network network, string f
     public void Reload() => _reload = true;
 
     /// <summary>Je Skript eine Zeile mit dem letzten Fehler, für "/msg *bouncer scripts".</summary>
-    public IReadOnlyList<string> Status => _status;
+    public IReadOnlyList<string> Status => [.. List().Select(s => !s.Active ? $"{s.Name} ({T("angehalten")})" : s.Error is { } error ? $"{s.Name}: {error}" : s.Name)];
+
+    /// <summary>Alle Skripte des Ordners, ob sie laufen sollen und ihr letzter Fehler.</summary>
+    public IReadOnlyList<(string Name, bool Active, string? Error)> List()
+    {
+        lock (_files)
+        {
+            var disabled = Disabled();
+            var errors = _errors;
+            return [.. Names().Select(n => (n, !disabled.Contains(n), disabled.Contains(n) ? null : errors.GetValueOrDefault(n)))];
+        }
+    }
+
+    public string Read(string name)
+    {
+        lock (_files)
+        {
+            var path = Existing(name);
+            if (new FileInfo(path).Length > MaxScriptLength * 4) throw TooLong();
+            var text = File.ReadAllText(path);
+            return text.Length <= MaxScriptLength ? text : throw TooLong();
+        }
+    }
+
+    /// <summary>Legt das Skript an oder ersetzt es. Ein neues bleibt angehalten, bis man es startet, ein laufendes wird neu geladen.</summary>
+    /// <returns>Ob es neu ist.</returns>
+    public bool Write(string name, string text)
+    {
+        CheckName(name);
+        if (text.Length > MaxScriptLength) throw TooLong();
+        lock (_files)
+        {
+            Directory.CreateDirectory(Folder);
+            var path = Path.Combine(Folder, name);
+            var isNew = !File.Exists(path);
+            if (isNew)
+            {
+                if (Names().Count >= MaxScripts) throw new InvalidDataException(T("Mehr als {0} Skripte je Netz gehen nicht.", MaxScripts));
+                var disabled = Disabled();
+                disabled.Add(name);
+                SaveDisabled(disabled);
+            }
+            var next = Path.Combine(Folder, ".neu");
+            File.WriteAllText(next, text);
+            File.Move(next, path, overwrite: true);
+            if (!isNew && !Disabled().Contains(name)) Reload();
+            return isNew;
+        }
+    }
+
+    public void Delete(string name)
+    {
+        lock (_files)
+        {
+            File.Delete(Existing(name));
+            var disabled = Disabled();
+            if (disabled.Remove(name)) SaveDisabled(disabled);
+            Reload();
+        }
+    }
+
+    /// <summary>Startet oder hält ein Skript an. Das gilt auch nach einem Neustart des Bouncers.</summary>
+    public void SetActive(string name, bool active)
+    {
+        lock (_files)
+        {
+            Existing(name);
+            var disabled = Disabled();
+            if (active ? disabled.Remove(name) : disabled.Add(name))
+            {
+                SaveDisabled(disabled);
+                Reload();
+            }
+        }
+    }
+
+    /// <summary>Nur ein Dateiname im Ordner, keine Pfade und keine versteckten Dateien.</summary>
+    private static void CheckName(string name)
+    {
+        if (name.Length is 0 or > 64 || name[0] == '.' || name.AsSpan().IndexOfAny("/\\:*?\"<>|") >= 0 || name.Any(char.IsControl) || ScriptManager.LanguageOf(name) is null)
+            throw new InvalidDataException(T("Ein Skriptname endet auf .py, .js oder .mrc, hat höchstens 64 Zeichen und keine Pfade."));
+    }
+
+    private string Existing(string name)
+    {
+        CheckName(name);
+        var path = Path.Combine(Folder, name);
+        return File.Exists(path) ? path : throw new InvalidDataException(T("Dieses Skript gibt es nicht."));
+    }
+
+    private static InvalidDataException TooLong() => new(T("Das Skript ist zu groß (höchstens {0} Zeichen).", MaxScriptLength));
+
+    private List<string> Names() => Directory.Exists(Folder)
+        ? [.. Directory.EnumerateFiles(Folder).Select(f => Path.GetFileName(f)!).Where(f => f[0] != '.' && ScriptManager.LanguageOf(f) is not null).Order(StringComparer.OrdinalIgnoreCase)]
+        : [];
+
+    private HashSet<string> Disabled()
+    {
+        var path = Path.Combine(Folder, DisabledFile);
+        return new(File.Exists(path) ? File.ReadAllLines(path).Where(l => l.Length > 0) : [], StringComparer.Ordinal);
+    }
+
+    private void SaveDisabled(HashSet<string> names) => File.WriteAllLines(Path.Combine(Folder, DisabledFile), names);
 
     /// <summary>Ruft einen Befehl auf, den ein Skript angelegt hat, so als hätte ihn jemand im Channel oder Statusfenster getippt.</summary>
     /// <returns>Ob die Skripte gerade laufen.</returns>
@@ -39,7 +147,7 @@ public sealed class ScriptRunner(BouncerServer server, Network network, string f
         return true;
     }
 
-    private bool HasScripts => Directory.Exists(Folder) && Directory.EnumerateFiles(Folder).Any(f => ScriptManager.LanguageOf(f) is not null);
+    private bool HasScripts => List().Any(s => s.Active);
 
     public Task RunAsync(CancellationToken ct)
     {
@@ -62,7 +170,6 @@ public sealed class ScriptRunner(BouncerServer server, Network network, string f
             {
                 _reload = false;
                 if (network.IsOnline && HasScripts) await ConnectAsync(ct);
-                else if (!HasScripts) _status = [];
                 await Task.Delay(TimeSpan.FromSeconds(1), ct);
             }
             catch (OperationCanceledException) { }
@@ -95,9 +202,9 @@ public sealed class ScriptRunner(BouncerServer server, Network network, string f
             // Alles vor der Begrüßung gehört zum Verbinden und sagt nichts über die Skripte.
             if (line.Kind == LineKind.Error || (line.Kind == LineKind.Info && welcomed)) Say(window, line.Text);
         };
-        manager.Changed += () => _status = manager.Files().Select(f => manager.ErrorOf(f) is { } error ? $"{f}: {error}" : f).ToList();
+        manager.Changed += () => _errors = manager.Files().Where(f => manager.ErrorOf(f) is not null).ToDictionary(f => f, f => manager.ErrorOf(f)!);
         manager.Attach(session);
-        manager.Load([]);
+        lock (_files) manager.Load(Disabled());
         var running = session.RunAsync();
         _run = (channel, command, arguments) =>
         {

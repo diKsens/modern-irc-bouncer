@@ -98,6 +98,11 @@ public sealed class UserConfig
     public string PasswordHash { get; set; } = "";
     /// <summary>SHA-256-Fingerabdrücke der Client-Zertifikate.</summary>
     public List<string> Certificates { get; set; } = [];
+    /// <summary>
+    /// Ob der Nutzer Skripte hochladen, lesen, ändern und löschen darf. Skripte laufen mit den Rechten des Bouncers,
+    /// deshalb ab Werk aus und nur auf dem Server einstellbar.
+    /// </summary>
+    public bool ManageScripts { get; set; }
     public List<NetworkConfig> Networks { get; set; } = [];
 }
 

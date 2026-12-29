@@ -136,6 +136,82 @@ public sealed class ServerTests : IAsyncLifetime
         do seen.AppendLine(line = await peer.Until("")); while (!line.Contains("fertig"));
         Assert.DoesNotContain("pong", seen.ToString());
         Assert.DoesNotContain("VERSION", seen.ToString());
+
+        // Ein angehaltenes Skript schweigt, die übrigen antworten weiter.
+        await device.Send("PRIVMSG *bouncer :scripts stop a.js");
+        await Task.Delay(5000, _stop.Token);
+        await peer.Send($"PRIVMSG {channel} :!js", $"PRIVMSG {channel} :!py", $"PRIVMSG {channel} :fertig");
+        await device.Until(":fertig");
+        await Task.Delay(1500, _stop.Token);
+        await peer.Send("PING :ende2");
+        seen.Clear();
+        do seen.AppendLine(line = await peer.Until("")); while (!line.Contains("ende2"));
+        Assert.Contains("pong py", seen.ToString());
+        Assert.DoesNotContain("pong js", seen.ToString());
+    }
+
+    [Fact]
+    public async Task Scripts_are_uploaded_edited_started_and_stopped_from_a_device()
+    {
+        var network = new { name = "test", host = "127.0.0.1", port = 1, tls = false, nick = "bot" };
+        Start(new object[]
+        {
+            new { name = "anna", passwordHash = Passwords.Hash("geheim123"), manageScripts = true, networks = new[] { network } },
+            new { name = "bert", passwordHash = Passwords.Hash("geheim456"), manageScripts = false, networks = new[] { network } },
+        }, tls: false);
+        var device = await Login("anna/test:geheim123");
+        await device.Send("PRIVMSG *modernirc :HELLO 2");
+        await device.Until("ADMIN ON 1");
+        var number = 0;
+        Task<JsonElement> Ask(Peer peer, object request) => Admin_(peer, $"{++number}", request);
+        static bool Ok(JsonElement answer) => answer.GetProperty("ok").GetBoolean();
+        var folder = Path.Combine(_folder, "scripts", "anna", "test");
+
+        Assert.True((await Ask(device, new { op = "get" })).GetProperty("manageScripts").GetBoolean());
+        // Länger als eine gewöhnliche Anfrage sein darf.
+        var text = "// " + new string('ä', 5000) + "\n";
+        foreach (var name in new[] { "../x.js", "/etc/x.js", ".x.js", "x.sh", "a\\b.js" })
+            Assert.False(Ok(await Ask(device, new { op = "writeScript", network = "test", name, text })), name);
+        Assert.True((await Ask(device, new { op = "writeScript", network = "test", name = "a.js", text })).GetProperty("created").GetBoolean());
+        Assert.Equal(text, File.ReadAllText(Path.Combine(folder, "a.js")));
+
+        async Task<JsonElement> Only() => Assert.Single((await Ask(device, new { op = "listScripts", network = "test" })).GetProperty("scripts").EnumerateArray().ToArray());
+        Assert.False((await Only()).GetProperty("active").GetBoolean());
+        Assert.True(Ok(await Ask(device, new { op = "setScript", network = "test", name = "a.js", active = true })));
+        Assert.True((await Only()).GetProperty("active").GetBoolean());
+        Assert.False(Ok(await Ask(device, new { op = "writeScript", network = "test", name = "a.js", text = "neu" })));
+        Assert.True(Ok(await Ask(device, new { op = "writeScript", network = "test", name = "a.js", text = "neu", replace = true })));
+        Assert.Equal("neu", (await Ask(device, new { op = "readScript", network = "test", name = "a.js" })).GetProperty("text").GetString());
+        Assert.True((await Only()).GetProperty("active").GetBoolean());
+        await device.Send("PRIVMSG *bouncer :scripts stop a.js");
+        await device.Until("a.js ");
+        Assert.False((await Only()).GetProperty("active").GetBoolean());
+        Assert.True(Ok(await Ask(device, new { op = "deleteScript", network = "test", name = "a.js" })));
+        Assert.False(File.Exists(Path.Combine(folder, "a.js")));
+
+        var other = await Login("bert/test:geheim456");
+        await other.Send("PRIVMSG *modernirc :HELLO 2");
+        await other.Until("ADMIN ON 1");
+        Assert.False((await Ask(other, new { op = "get" })).GetProperty("manageScripts").GetBoolean());
+        foreach (var request in new object[]
+        {
+            new { op = "writeScript", network = "test", name = "b.js", text = "x" },
+            new { op = "readScript", network = "test", name = "b.js" },
+            new { op = "deleteScript", network = "test", name = "b.js" },
+        })
+            Assert.False(Ok(await Ask(other, request)));
+        Assert.False(Directory.Exists(Path.Combine(_folder, "scripts", "bert")));
+    }
+
+    [Fact]
+    public void Script_management_is_switched_on_from_the_command_line()
+    {
+        var config = Path.Combine(_folder, "bouncer.json");
+        File.WriteAllText(config, """{ "listen": { "address": "127.0.0.1" }, "users": [ { "name": "anna", "passwordHash": "%" } ] }""".Replace("%", Passwords.Hash("geheim123")));
+        Admin.AllowScripts(config, "Anna", true);
+        Assert.True(BouncerConfig.Parse(File.ReadAllText(config)).Users[0].ManageScripts);
+        Admin.AllowScripts(config, "anna", false);
+        Assert.False(BouncerConfig.Parse(File.ReadAllText(config)).Users[0].ManageScripts);
     }
 
     /// <summary>ngircd kann weder echo-message noch Zurückziehen, deshalb spielt der Test hier selbst das Netz.</summary>
@@ -276,9 +352,9 @@ public sealed class ServerTests : IAsyncLifetime
     private static async Task<JsonElement> Admin_(Peer device, string id, object request)
     {
         var json = JsonSerializer.Serialize(request);
-        // In zwei Stücken, so wie lange Anfragen ankommen.
-        var half = json.Length / 2;
-        await device.Send($"PRIVMSG *modernirc :ADMIN {id} 1 {json[..half]}", $"PRIVMSG *modernirc :ADMIN {id} 0 {json[half..]}");
+        // In Stücken, so wie lange Anfragen ankommen.
+        var chunks = json.Chunk(Math.Clamp(json.Length / 2, 1, 350)).Select(c => new string(c)).ToList();
+        await device.Send([.. chunks.Select((c, i) => $"PRIVMSG *modernirc :ADMIN {id} {(i < chunks.Count - 1 ? 1 : 0)} {c}")]);
         var answer = new StringBuilder();
         while (true)
         {

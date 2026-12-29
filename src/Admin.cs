@@ -34,11 +34,26 @@ public static class Admin
             networks.Add((JsonNode)new JsonObject { ["name"] = network, ["host"] = host, ["port"] = port, ["tls"] = port is not (6667 or 6666), ["nick"] = nick });
         }
 
+        Save(configPath, root);
+        return isNew;
+    }
+
+    /// <summary>Erlaubt oder verbietet einem Nutzer, Skripte aus dem Client hochzuladen, zu ändern und zu löschen.</summary>
+    public static void AllowScripts(string configPath, string name, bool allow)
+    {
+        var (root, users) = Load(configPath);
+        var user = Find(users, name) ?? throw new InvalidDataException(T("Den Nutzer {0} gibt es nicht.", name));
+        foreach (var old in user.Select(p => p.Key).Where(k => k.Equals("manageScripts", StringComparison.OrdinalIgnoreCase)).ToList()) user.Remove(old);
+        if (allow) user["manageScripts"] = true;
+        Save(configPath, root);
+    }
+
+    private static void Save(string configPath, JsonObject root)
+    {
         var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         BouncerConfig.Parse(text); // Lieber gar nicht schreiben als eine Datei, mit der der Bouncer nicht startet.
         File.Copy(configPath, configPath + ".bak", overwrite: true);
         File.WriteAllText(configPath, text + "\n");
-        return isNew;
     }
 
     public static bool HasUser(string configPath, string name) => Find(Load(configPath).Users, name) is not null;

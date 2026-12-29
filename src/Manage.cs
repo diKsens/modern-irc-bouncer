@@ -13,6 +13,8 @@ public sealed partial class BouncerServer
 {
     private const int ChunkLength = 350;
     private const int MaxRequest = 16 * 1024;
+    /// <summary>Wer Skripte hochladen darf, braucht mehr: ein ganzes Skript, im schlimmsten Fall jedes Zeichen als \u….</summary>
+    private const int MaxScriptRequest = 6 * ScriptRunner.MaxScriptLength + MaxRequest;
 
     internal sealed class AdminBuffer
     {
@@ -31,7 +33,7 @@ public sealed partial class BouncerServer
             request.Id = id;
             request.Text.Clear();
         }
-        if (request.Text.Length + chunk.Length > MaxRequest)
+        if (request.Text.Length + chunk.Length > (MayManageScripts(client.Account) ? MaxScriptRequest : MaxRequest))
         {
             request.Id = "";
             Answer(client, nick, id, Failure(T("Die Anfrage ist zu groß.")));
@@ -61,6 +63,8 @@ public sealed partial class BouncerServer
         Answer(client, current?.Nick ?? nick, id, answer);
     }
 
+    private bool MayManageScripts(string user) => _users.TryGetValue(user, out var u) && u.User.ManageScripts;
+
     private static JsonObject Failure(string error) => new() { ["ok"] = false, ["error"] = error };
 
     private static void Answer(ClientConnection client, string nick, string id, JsonObject answer)
@@ -81,6 +85,9 @@ public sealed partial class BouncerServer
         Network Found() => _users.TryGetValue(user, out var u) && u.Networks.TryGetValue(Text("network"), out var network)
             ? network : throw new InvalidDataException(T("Dieses Netz gibt es nicht."));
         var ok = new JsonObject { ["ok"] = true };
+        ScriptRunner Scripts() => Found().Scripts ?? throw new InvalidDataException(T("Ungültige Anfrage"));
+        ScriptRunner Writable() => MayManageScripts(user) ? Scripts()
+            : throw new InvalidDataException(T("Skripte verwalten ist für dich nicht freigeschaltet. Auf dem Server: modern-irc-bouncer scripts bouncer.json {0} on", user));
 
         switch (Text("op"))
         {
@@ -88,6 +95,7 @@ public sealed partial class BouncerServer
                 ok["networks"] = new JsonArray([.. _users[user].Networks.Values.Select(n => (JsonNode)n.Describe())]);
                 ok["devices"] = new JsonArray([.. Devices.List(user).Select(d => (JsonNode)new JsonObject
                     { ["name"] = d.Name, ["added"] = d.Added.ToString("O"), ["current"] = d.Fingerprint == client.Fingerprint })]);
+                ok["manageScripts"] = MayManageScripts(user);
                 break;
             case "addNetwork":
                 var name = Text("network");
@@ -130,6 +138,27 @@ public sealed partial class BouncerServer
                 break;
             case "reloadScripts":
                 Found().Scripts?.Reload();
+                break;
+            case "listScripts":
+                ok["scripts"] = new JsonArray([.. Scripts().List().Select(s => (JsonNode)new JsonObject { ["name"] = s.Name, ["active"] = s.Active, ["error"] = s.Error })]);
+                break;
+            case "setScript":
+                Scripts().SetActive(Text("name"), asked["active"]?.GetValue<bool>() ?? throw new InvalidDataException(T("Ungültige Anfrage")));
+                break;
+            case "readScript":
+                ok["text"] = Writable().Read(Text("name"));
+                break;
+            case "writeScript":
+                var written = asked["text"]?.GetValue<string>() ?? throw new InvalidDataException(T("Ungültige Anfrage"));
+                // Ohne "replace" bleibt ein vorhandenes Skript, so überschreibt das Hochladen nichts aus Versehen.
+                if (asked["replace"]?.GetValue<bool>() != true && Writable().List().Any(s => s.Name == Text("name")))
+                    throw new InvalidDataException(T("Ein Skript mit diesem Namen gibt es schon."));
+                ok["created"] = Writable().Write(Text("name"), written);
+                Log.Write(T("{0}/{1}: Skript {2} gespeichert.", user, Text("network"), Text("name")));
+                break;
+            case "deleteScript":
+                Writable().Delete(Text("name"));
+                Log.Write(T("{0}/{1}: Skript {2} gelöscht.", user, Text("network"), Text("name")));
                 break;
             default:
                 throw new InvalidDataException(T("Ungültige Anfrage"));
