@@ -21,21 +21,48 @@ A bouncer for [Modern IRC Client](https://github.com/diKsens/modern-irc-client) 
 
 ## Set up
 
+On a Linux server:
+
 ```sh
-git clone --recurse-submodules <this repository>
+git clone --recurse-submodules https://github.com/diKsens/modern-irc-bouncer.git
 cd modern-irc-bouncer
+./setup.sh
+```
+
+`setup.sh` asks for what it needs, installs Docker if it is missing (after asking), gets a certificate from Let's Encrypt, creates the first user, starts the bouncer and shows the pairing code for your client. Let's Encrypt needs a host name pointing to the server and port 80 reachable from outside; if a web server already uses port 80, pass `--webroot <folder>`. To use your own certificate files instead: `./setup.sh --cert fullchain.pem --key privkey.pem`. `./setup.sh --help` lists all options. It never overwrites an existing setup.
+
+### Update
+
+```sh
+./update.sh
+```
+
+It builds the new version while the old one keeps running, stops the bouncer briefly, backs up the data to `data/backups/` and starts the new version. If building or starting fails, it goes back to the previous version and its data; what arrived in between is kept in `data/before-restore-…`. The last five of these backups are kept, they contain passwords and keys. `./update.sh --rebuild` builds again without a new version, e.g. for .NET security updates.
+
+Do not edit `compose.yml` itself, or an update may stop because of your change. Put your own settings in `compose.override.yml`, which Compose reads as well:
+
+```yaml
+services:
+  bouncer:
+    ports:
+      - "113:113"
+```
+
+### By hand
+
+```sh
 mkdir data && cp bouncer.example.json data/bouncer.json
 docker compose build
-docker compose run --rm -it bouncer hash     # paste the result into passwordHash
+docker compose run --rm -it bouncer hash     # put the result into passwordHash
 sudo chown -R 1654 data && sudo chmod 700 data
 docker compose up -d
 ```
 
 Without Docker (.NET 10): `dotnet run --project src -- data/bouncer.json`.
 
-The bouncer needs a certificate your devices trust, for example from Let's Encrypt. It reloads the files when they are renewed. Without a certificate it only listens on 127.0.0.1.
+The bouncer needs a certificate your devices trust, e.g. from Let's Encrypt. After a renewal it reloads the files. Without a certificate it only listens on 127.0.0.1.
 
-Upstream passwords are stored in `bouncer.json` as plain text, because the bouncer has to send them. Protect the file.
+Network passwords are stored in plain text in `bouncer.json`, because the bouncer has to send them. Protect the file.
 
 ## Log in
 
@@ -139,7 +166,7 @@ What you type, including a password, may stay in your client's window and logs. 
 
 ## Ident
 
-Without ident a network shows the user name with a tilde (`~anna`). With `"ident": { "port": 113 }` in `bouncer.json`, the port mapping `113:113` in `compose.yml` and TCP port 113 open in the firewall, the bouncer answers the network's query. It names the user only for its own connections and only to the server at the other end; everyone else gets no answer. Outside Docker, port 113 needs the right to open low ports.
+Without ident a network shows the user name with a tilde (`~anna`). With `"ident": { "port": 113 }` in `bouncer.json`, the port mapping `113:113` in `compose.override.yml` and TCP port 113 open in the firewall, the bouncer answers the network's query. It names the user only for its own connections and only to the server at the other end; everyone else gets no answer. Outside Docker, port 113 needs the right to open low ports.
 
 ## Scripts
 

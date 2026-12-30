@@ -26,3 +26,26 @@ jobs:
       - run: dotnet test tests
         env:
           IRC_TEST_SERVER: 127.0.0.1:16667
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - name: Skripte prüfen
+        run: shellcheck -x -e SC2329 setup.sh update.sh tools/lib.sh
+      - name: Einrichten mit eigenem Zertifikat
+        run: |
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=localhost -keyout "$RUNNER_TEMP/key.pem" -out "$RUNNER_TEMP/cert.pem"
+          ./setup.sh --yes --cert "$RUNNER_TEMP/cert.pem" --key "$RUNNER_TEMP/key.pem" --user test
+      - name: Update mit Sicherung
+        run: |
+          # update.sh braucht einen Zweig, dem es folgen kann.
+          git switch -c ci-update
+          git branch ci-base
+          git branch --set-upstream-to=ci-base
+          ./update.sh --yes --rebuild
+          test -s .deployed
+          sudo sh -c 'ls data/backups/before-update-*.tar.gz'

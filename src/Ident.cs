@@ -21,9 +21,9 @@ public sealed class IdentServer
     public IdentServer(IdentConfig config)
     {
         if (config.Port < 0) return;
-        var address = config.Address == "*" ? IPAddress.IPv6Any : IPAddress.Parse(config.Address);
+        var address = config.Address == "*" ? BouncerConfig.Everywhere : IPAddress.Parse(config.Address);
         _listener = new TcpListener(address, config.Port);
-        if (config.Address == "*") _listener.Server.DualMode = true;
+        if (config.Address == "*" && address.AddressFamily == AddressFamily.InterNetworkV6) _listener.Server.DualMode = true;
     }
 
     public int Port => _listener is null ? 0 : ((IPEndPoint)_listener.LocalEndpoint).Port;
