@@ -159,8 +159,9 @@ main() {
         [[ "$domain" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "Das ist keine Adresse: $domain" "Not a host name: $domain"
     fi
     if [ -n "$cert$key" ]; then
-        as_root test -r "$cert" || die "Zertifikat nicht lesbar: $cert" "Cannot read the certificate: $cert"
-        as_root test -r "$key" || die "Schlüssel nicht lesbar: $key" "Cannot read the key: $key"
+        # Wirklich lesen: "test -r" irrt unter Ubuntu 26.04 als root bei fremden Dateien.
+        as_root head -c 1 "$cert" >/dev/null 2>&1 || die "Zertifikat nicht lesbar: $cert" "Cannot read the certificate: $cert"
+        as_root head -c 1 "$key" >/dev/null 2>&1 || die "Schlüssel nicht lesbar: $key" "Cannot read the key: $key"
     elif [ -z "$domain" ]; then
         die "Es braucht --domain oder --cert und --key." "Pass --domain, or --cert and --key."
     fi
