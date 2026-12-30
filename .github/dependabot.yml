@@ -12,3 +12,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Ein neues .NET kommt zusammen mit dem Zielframework, nicht allein im Image.
+    ignore:
+      - dependency-name: "dotnet/*"
+        update-types: ["version-update:semver-major"]
