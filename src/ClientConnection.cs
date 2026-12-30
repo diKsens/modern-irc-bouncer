@@ -60,6 +60,8 @@ public sealed partial class ClientConnection(Stream stream, IPAddress remote, st
     public void Leave() => _leaving.Cancel();
 
     public string Account => _account;
+    /// <summary>Ob die Anmeldung am Passwort hängt und nicht an einem Zertifikat.</summary>
+    public bool ByPassword { get; private set; }
     /// <summary>Eine Verwaltungsanfrage, die in Stücken ankommt.</summary>
     internal BouncerServer.AdminBuffer AdminRequest { get; } = new();
     public Network? Network { get; private set; }
@@ -128,7 +130,7 @@ public sealed partial class ClientConnection(Stream stream, IPAddress remote, st
                             break;
                         }
                         Accepted?.Invoke();
-                        (_account, var joined) = found;
+                        (_account, var joined, ByPassword) = found;
                         Network = network = joined;
                         // Das Zertifikat kennt das Gerät am besten, sonst der Name aus "nutzer/netz@gerät".
                         var at = login.Login.IndexOf('@');

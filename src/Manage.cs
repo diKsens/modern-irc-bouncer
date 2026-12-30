@@ -13,6 +13,8 @@ public sealed partial class BouncerServer
 {
     private const int ChunkLength = 350;
     private const int MaxRequest = 16 * 1024;
+    /// <summary>So viele Netze kann ein eingeschränkter Nutzer vom Gerät aus höchstens haben.</summary>
+    internal const int MaxDeviceNetworks = 20;
     /// <summary>Wer Skripte hochladen darf, braucht mehr: ein ganzes Skript, im schlimmsten Fall jedes Zeichen als \u….</summary>
     private const int MaxScriptRequest = 6 * ScriptRunner.MaxScriptLength + MaxRequest;
 
@@ -65,6 +67,12 @@ public sealed partial class BouncerServer
 
     private bool MayManageScripts(string user) => _users.TryGetValue(user, out var u) && u.User.ManageScripts;
 
+    /// <summary>
+    /// Teilen sich mehrere den Bouncer, soll keiner damit ins Netz des Servers greifen oder beliebig viele Verbindungen
+    /// aufbauen. Wer Skripte verwalten darf, kann das ohnehin, und auf der Kommandozeile gilt keine Grenze.
+    /// </summary>
+    private bool Restricted(string user) => _users.Count > 1 && !MayManageScripts(user);
+
     private static JsonObject Failure(string error) => new() { ["ok"] = false, ["error"] = error };
 
     private static void Answer(ClientConnection client, string nick, string id, JsonObject answer)
@@ -100,10 +108,13 @@ public sealed partial class BouncerServer
             case "addNetwork":
                 var name = Text("network");
                 if (_users[user].Networks.ContainsKey(name)) throw new InvalidDataException(T("Ein Netz mit diesem Namen gibt es schon."));
+                if (Restricted(user) && _users[user].Networks.Count >= MaxDeviceNetworks)
+                    throw new InvalidDataException(T("Mehr als {0} Netze gehen nur über die Kommandozeile auf dem Server.", MaxDeviceNetworks));
                 Change(user, networks =>
                 {
                     var node = new JsonObject { ["name"] = name };
                     Fill(node, asked);
+                    if (Restricted(user)) node["publicOnly"] = true;
                     networks.Add((JsonNode)node);
                 });
                 break;
@@ -188,6 +199,7 @@ public sealed partial class BouncerServer
             // Ein gekapertes Gerät soll gespeicherte Passwörter nicht an einen eigenen Server schicken lassen können.
             if (Servers(node) != before)
             {
+                Set(node, "publicOnly", Restricted(user) ? true : null);
                 foreach (var secret in (string[])["accountPassword", "serverPassword"])
                     if (!asked.ContainsKey(secret)) Set(node, secret, null);
                 Set(node, "perform", null);
@@ -244,6 +256,7 @@ public sealed partial class BouncerServer
     private void Change(string user, Action<JsonArray> change, Action? before = null)
     {
         var path = ConfigPath ?? throw new InvalidDataException(T("Ungültige Anfrage"));
+        using var locked = ConfigFile.Lock(path);
         var root = JsonNode.Parse(File.ReadAllText(path), documentOptions: new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })!.AsObject();
         var node = Get(root, "users")!.AsArray().OfType<JsonObject>().First(u => string.Equals(Get(u, "name")?.GetValue<string>(), user, StringComparison.OrdinalIgnoreCase));
         if (Get(node, "networks") is not JsonArray networks) node["networks"] = networks = [];
@@ -252,19 +265,8 @@ public sealed partial class BouncerServer
         var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         var config = BouncerConfig.Parse(text);
         before?.Invoke();
-        Save(path, text + "\n");
+        ConfigFile.Write(path, text + "\n");
         _configTime = File.GetLastWriteTimeUtc(path);
         Apply(config);
-    }
-
-    private static void Save(string path, string text)
-    {
-        File.Copy(path, path + ".bak", overwrite: true);
-        var next = path + ".neu";
-        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
-        // Rechte wie vorher, in der Datei stehen Passwörter.
-        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = File.GetUnixFileMode(path);
-        using (var writer = new StreamWriter(next, options)) writer.Write(text);
-        File.Move(next, path, overwrite: true);
     }
 }

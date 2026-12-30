@@ -132,8 +132,7 @@ public sealed class Cli(TextWriter output, TextWriter errors, Func<string, strin
             case ("scripts", >= 1 and <= 3) when a[0].Contains('/'): return Scripts(a);
             case ("check", 0): return Check();
             case ("backup", 0 or 1):
-                Load();
-                var made = Backup.Create(Data, a.ElementAtOrDefault(0));
+                var made = Backup.Create(_config, a.ElementAtOrDefault(0));
                 return Done(T("Gesichert nach {0}. Darin stehen Passwörter und Schlüssel.", made), ("file", made));
             case ("restore", 1):
                 var previous = Backup.Restore(_config, Path.GetFullPath(a[0]));
@@ -278,6 +277,9 @@ public sealed class Cli(TextWriter output, TextWriter errors, Func<string, strin
         // Erst wenn der laufende Bouncer die Netze beendet hat, sind die Dateien frei.
         for (var i = 0; i < 40 && Control.Ask(Data, new() { ["op"] = "status" }) is { } status
             && status["users"]!.AsArray().Any(u => Same(u!["name"]!.GetValue<string>(), user)); i++) Thread.Sleep(250);
+
+        // Ein laufender Bouncer vergisst die Channels selbst, sonst geschieht es hier.
+        if (Control.Ask(Data, new() { ["op"] = "status" }) is null) new ChannelStore(Path.Combine(Data, "channels.json")).Forget(user);
 
         var folder = user.ToLowerInvariant();
         var removed = Path.Combine(Data, "removed", $"{folder}-{DateTime.Now:yyyyMMdd-HHmmss}");

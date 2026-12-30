@@ -59,11 +59,13 @@ public sealed record DccRequest(bool IsChat, string FileName, IPAddress Address,
     public static bool IsPublic(IPAddress address)
     {
         if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
-        if (IPAddress.IsLoopback(address)) return false;
         var b = address.GetAddressBytes();
-        if (b.Length == 16) return !address.IsIPv6LinkLocal && !address.IsIPv6Multicast && !address.IsIPv6SiteLocal && (b[0] & 0xE0) == 0x20; // nur 2000::/3
-        return !(b[0] is 0 or 10 or 127 or >= 224 || (b[0] == 100 && b[1] is >= 64 and < 128) || (b[0] == 169 && b[1] == 254)
-            || (b[0] == 172 && b[1] is >= 16 and < 32) || (b[0] == 192 && b[1] == 168) || (b[0] == 198 && b[1] is 18 or 19));
+        if (b.Length == 4)
+            return b[0] is not (0 or 10 or 127 or >= 224) && !(b[0] == 100 && b[1] is >= 64 and <= 127) && !(b[0] == 169 && b[1] == 254)
+                && !(b[0] == 172 && b[1] is >= 16 and <= 31) && !(b[0] == 192 && b[1] == 168) && !(b[0] == 192 && b[1] == 0 && b[2] is 0 or 2)
+                && !(b[0] == 198 && b[1] is 18 or 19);
+        // Nur global zugewiesene IPv6-Adressen, ohne die Übergangsnetze 6to4 und Teredo, die auf IPv4 zeigen.
+        return (b[0] & 0xE0) == 0x20 && !(b[0] == 0x20 && b[1] == 0x02) && !(b[0] == 0x20 && b[1] == 0x01 && b[2] == 0 && b[3] == 0);
     }
 }
 
@@ -136,6 +138,15 @@ public sealed class Relay(DccConfig config)
     /// <summary>Nur für Tests auf einem einzigen Rechner.</summary>
     internal bool AllowPrivatePeers { get; set; }
 
+    /// <summary>Ob eine Übertragung dorthin darf. An der eigenen Adresse nur zu den Ports des Relais, dort liegen sonst andere Dienste.</summary>
+    internal bool MayReach(IPAddress address, int port)
+    {
+        if (AllowPrivatePeers) return true;
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        var own = IPAddress.TryParse(config.Address, out var parsed) && parsed.Equals(address);
+        return DccRequest.IsPublic(address) && (!own || (port >= config.FirstPort && port <= config.LastPort));
+    }
+
     /// <summary>Die Adresse, die der Gegenseite genannt wird.</summary>
     public string Address
     {
@@ -156,7 +167,7 @@ public sealed class Relay(DccConfig config)
     /// <returns>Null, wenn schon zu viele Übertragungen laufen oder die Adresse nicht erlaubt ist.</returns>
     public string? Connect(RelaySession session, IPAddress address, int port)
     {
-        if (!AllowPrivatePeers && !DccRequest.IsPublic(address)) return T("Die Adresse der Gegenseite ist nicht erlaubt.");
+        if (!MayReach(address, port)) return T("Die Adresse der Gegenseite ist nicht erlaubt.");
         if (!Add(session)) return T("Es laufen schon zu viele Übertragungen.");
         _ = RunAsync(session, async ct =>
         {
@@ -181,9 +192,10 @@ public sealed class Relay(DccConfig config)
         if (OpenPort(session, out var listener) is { } problem) return problem;
         _ = RunAsync(session, async ct =>
         {
-            using (listener!)
+            var open = listener!;
+            using (open)
             {
-                var tcp = await listener.AcceptTcpClientAsync(ct);
+                var tcp = await open.AcceptTcpClientAsync(ct);
                 return (tcp.GetStream(), ((IPEndPoint)tcp.Client.RemoteEndPoint!).Address);
             }
         }, listener);
@@ -210,7 +222,7 @@ public sealed class Relay(DccConfig config)
         wait.CancelAfter(PeerWait);
         if (request.Port > 0)
         {
-            if (!AllowPrivatePeers && !DccRequest.IsPublic(request.Address)) throw new IOException(T("Die Adresse der Gegenseite ist nicht erlaubt."));
+            if (!MayReach(request.Address, request.Port)) throw new IOException(T("Die Adresse der Gegenseite ist nicht erlaubt."));
             var tcp = new TcpClient(request.Address.AddressFamily);
             try
             {

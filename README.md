@@ -79,10 +79,14 @@ docker compose exec bouncer bouncer help      # all commands
 
 - `status`, `reconnect` and the script commands ask the running bouncer (socket `data/control.sock`). Everything else changes the files and also works while it is stopped.
 - `disconnect` keeps a network disconnected, across restarts too, until `connect`.
-- `deluser` deletes no messages: archive, scripts and settings move to `data/removed/`.
-- `backup` writes to `data/backups/`. It contains passwords and keys. Restore only while the bouncer is stopped: `docker compose stop bouncer`, then `docker compose run --rm bouncer restore /data/backups/<file>`, then `docker compose up -d`. The previous state stays in `data/before-restore-…`.
+- `deluser` deletes no messages: archive, scripts and settings move to `data/removed/`. Remembered channels and their keys are forgotten.
+- `backup` writes to `data/backups/`. It contains the bouncer's own files only (configuration, users, scripts, settings, devices, and the certificate if it lies in `data/`), including passwords and keys. Restore only while the bouncer is stopped: `docker compose stop bouncer`, then `docker compose run --rm bouncer restore /data/backups/<file>`, then `docker compose up -d`. The previous state stays in `data/before-restore-…`.
 - `--json` prints the answer for your own scripts.
 - Without Docker: `modern-irc-bouncer status data/bouncer.json`, or set `MODERNIRC_CONFIG`.
+
+## Sharing the bouncer
+
+With more than one user, a user who may not manage scripts can add up to 20 networks from a device, and the servers chosen that way must be public internet addresses. The bouncer marks them with `publicOnly` in `bouncer.json`. To allow a server on your own network, add it on the command line or remove that mark.
 
 ## Client certificate by hand
 

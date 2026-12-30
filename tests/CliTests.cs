@@ -68,6 +68,9 @@ public sealed class CliTests : IDisposable
         devices.Add("bert", new string('A', 64), "laptop");
         var archive = Path.Combine(_folder, "users", "bert", "libera");
         Directory.CreateDirectory(archive);
+        var channels = new ChannelStore(Path.Combine(_folder, "channels.json"));
+        channels.Save("bert/libera", new Dictionary<string, string> { ["#geheim"] = "schluessel" }, []);
+        channels.Save("anna/test", new Dictionary<string, string> { ["#a"] = "" }, []);
 
         // Ohne Bestätigung passiert nichts.
         Assert.Equal(1, Run("deluser", "bert").Code);
@@ -77,6 +80,9 @@ public sealed class CliTests : IDisposable
         Assert.Single(Parsed().Users);
         Assert.Empty(devices.List("bert"));
         Assert.False(Directory.Exists(Path.Combine(_folder, "users", "bert")));
+        channels = new ChannelStore(Path.Combine(_folder, "channels.json"));
+        Assert.Empty(channels.Load("bert/libera").Joined);
+        Assert.Single(channels.Load("anna/test").Joined);
         Assert.Single(Directory.GetDirectories(Path.Combine(_folder, "removed")));
         // Der letzte Nutzer bleibt, sonst startet der Bouncer nicht.
         Assert.Equal(1, Run("deluser", "anna", "--yes").Code);
@@ -89,14 +95,20 @@ public sealed class CliTests : IDisposable
         var scripts = Path.Combine(_folder, "scripts", "anna", "test");
         Directory.CreateDirectory(scripts);
         File.WriteAllText(Path.Combine(scripts, "a.js"), "// a");
-        using (var database = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(_folder, "x.db")};Pooling=False"))
+        using (var database = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(scripts, "x.db")};Pooling=False"))
         {
             database.Open();
             using var create = database.CreateCommand();
             create.CommandText = "CREATE TABLE t(x); INSERT INTO t VALUES (1)";
             create.ExecuteNonQuery();
         }
+        // Anderes im selben Ordner gehört nicht dem Bouncer und bleibt, wo es ist.
+        var foreign = Path.Combine(_folder, "fremd", "notizen.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(foreign)!);
+        File.WriteAllText(foreign, "meins");
         var made = Json("backup")["file"]!.GetValue<string>();
+        using (var tar = new System.Formats.Tar.TarReader(new System.IO.Compression.GZipStream(File.OpenRead(made), System.IO.Compression.CompressionMode.Decompress)))
+            while (tar.GetNextEntry() is { } entry) Assert.DoesNotContain("notizen", entry.Name);
 
         File.Delete(Path.Combine(scripts, "a.js"));
         Run("adduser", "bert");
@@ -105,7 +117,8 @@ public sealed class CliTests : IDisposable
         Assert.True(restored["ok"]!.GetValue<bool>(), restored.ToJsonString());
         Assert.Equal(before, File.ReadAllText(Config));
         Assert.Equal("// a", File.ReadAllText(Path.Combine(scripts, "a.js")));
-        Assert.True(File.Exists(Path.Combine(_folder, "x.db")));
+        Assert.True(File.Exists(Path.Combine(scripts, "x.db")));
+        Assert.Equal("meins", File.ReadAllText(foreign));
         Assert.Contains("bert", File.ReadAllText(Path.Combine(restored["previous"]!.GetValue<string>(), "bouncer.json")));
         File.WriteAllText(Path.Combine(_folder, "kaputt.tar.gz"), "nichts");
         Assert.Equal(1, Run("restore", Path.Combine(_folder, "kaputt.tar.gz")).Code);

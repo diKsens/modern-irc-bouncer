@@ -75,6 +75,8 @@ public sealed class NetworkConfig
     public string? Away { get; set; }
     /// <summary>Den eigenen Nick zurückholen, sobald er frei ist.</summary>
     public bool KeepNick { get; set; } = true;
+    /// <summary>Nur zu Adressen im Internet verbinden. Setzt der Bouncer selbst, wenn ein eingeschränkter Nutzer die Server wählt.</summary>
+    public bool PublicOnly { get; set; }
     /// <summary>Channels, die der Bouncer schützt, solange kein Gerät da ist und er dort Operator ist.</summary>
     public List<GuardConfig> Guards { get; set; } = [];
 }
