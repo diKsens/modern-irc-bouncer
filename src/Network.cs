@@ -380,7 +380,7 @@ public sealed partial class Network : IDisposable
 
     private async Task ConnectOnceAsync(CancellationToken ct)
     {
-        await using var connection = new IrcConnection();
+        await using var connection = new IrcConnection { AllowAddress = _config.PublicOnly ? DccRequest.IsPublic : null };
         using var alive = CancellationTokenSource.CreateLinkedTokenSource(ct);
         alive.CancelAfter(TimeSpan.FromSeconds(30));
         // Das Netz fragt gleich nach dem Verbinden, noch während TLS ausgehandelt wird.

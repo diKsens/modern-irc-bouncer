@@ -15,6 +15,7 @@ public static class Admin
     /// <returns>Ob der Nutzer neu ist.</returns>
     public static bool AddUser(string configPath, string name, string? network, string server, string nick, string password)
     {
+        using var locked = ConfigFile.Lock(configPath);
         var (root, users) = Load(configPath);
         var user = Find(users, name);
         var isNew = user is null;
@@ -41,6 +42,7 @@ public static class Admin
     /// <summary>Erlaubt oder verbietet einem Nutzer, Skripte aus dem Client hochzuladen, zu ändern und zu löschen.</summary>
     public static void AllowScripts(string configPath, string name, bool allow)
     {
+        using var locked = ConfigFile.Lock(configPath);
         var (root, users) = Load(configPath);
         var user = Find(users, name) ?? throw new InvalidDataException(T("Den Nutzer {0} gibt es nicht.", name));
         Set(user, "manageScripts", allow ? true : null);
@@ -51,13 +53,13 @@ public static class Admin
     {
         var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         BouncerConfig.Parse(text); // Lieber gar nicht schreiben als eine Datei, mit der der Bouncer nicht startet.
-        File.Copy(configPath, configPath + ".bak", overwrite: true);
-        File.WriteAllText(configPath, text + "\n");
+        ConfigFile.Write(configPath, text + "\n");
     }
 
     /// <returns>Der Name in der Schreibweise der Konfiguration.</returns>
     public static string RemoveUser(string configPath, string name)
     {
+        using var locked = ConfigFile.Lock(configPath);
         var (root, users) = Load(configPath);
         var user = Find(users, name) ?? throw new InvalidDataException(T("Den Nutzer {0} gibt es nicht.", name));
         var known = Get(user, "name")!.GetValue<string>();
@@ -69,6 +71,7 @@ public static class Admin
     /// <param name="hash">Leer für die Anmeldung allein mit Zertifikat.</param>
     public static void SetPassword(string configPath, string name, string hash)
     {
+        using var locked = ConfigFile.Lock(configPath);
         var (root, users) = Load(configPath);
         var user = Find(users, name) ?? throw new InvalidDataException(T("Den Nutzer {0} gibt es nicht.", name));
         Set(user, "passwordHash", hash);
@@ -77,6 +80,7 @@ public static class Admin
 
     public static void RemoveNetwork(string configPath, string name, string network)
     {
+        using var locked = ConfigFile.Lock(configPath);
         var (root, networks, node) = FindNetwork(configPath, name, network);
         networks.Remove(node);
         Save(configPath, root);
@@ -85,6 +89,7 @@ public static class Admin
     /// <summary>Trennt ein Netz dauerhaft oder verbindet es wieder. Der laufende Bouncer übernimmt das nach wenigen Sekunden.</summary>
     public static void EnableNetwork(string configPath, string name, string network, bool enabled)
     {
+        using var locked = ConfigFile.Lock(configPath);
         var (root, _, node) = FindNetwork(configPath, name, network);
         Set(node, "enabled", enabled ? null : false);
         Save(configPath, root);

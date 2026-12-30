@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>modern-irc-bouncer</AssemblyName>
     <RootNamespace>IrcClient.Bouncer</RootNamespace>
+    <Version>0.2.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\client\IrcClient.Core\IrcClient.Core.csproj" />

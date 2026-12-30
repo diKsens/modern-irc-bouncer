@@ -247,5 +247,6 @@
   "Sicherung zurückspielen (Bouncer vorher anhalten)": "restore a backup (stop the bouncer first)",
   "Fingerabdruck eines Zertifikats": "fingerprint of a certificate",
   "--json gibt die Antwort für eigene Skripte aus. Ohne bouncer.json gilt MODERNIRC_CONFIG, sonst die Datei im aktuellen Ordner.": "--json prints the answer for your own scripts. Without bouncer.json, MODERNIRC_CONFIG applies, else the file in the current folder.",
-  "Gerät {0} gesperrt.": "Device {0} revoked."
+  "Gerät {0} gesperrt.": "Device {0} revoked.",
+  "Mehr als {0} Netze gehen nur über die Kommandozeile auf dem Server.": "More than {0} networks can only be added with the command line on the server."
 }

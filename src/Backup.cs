@@ -4,23 +4,47 @@ using Microsoft.Data.Sqlite;
 
 namespace IrcClient.Bouncer;
 
-/// <summary>Sichert den Datenordner als .tar.gz und spielt ihn zurück.</summary>
+/// <summary>
+/// Sichert die Daten des Bouncers als .tar.gz und spielt sie zurück. Im Ordner der Konfiguration kann auch anderes liegen,
+/// deshalb wird nur angefasst, was dem Bouncer gehört.
+/// </summary>
 public static class Backup
 {
     private const string Backups = "backups";
     private const string Staging = ".restore";
     private const string Previous = "before-restore-";
 
-    private static bool Skipped(string relative)
+    private static readonly string[] Folders = ["users", "scripts", "sync", "removed", "client-certs", "archive", "files"];
+    private static readonly string[] Files = ["devices.json", "pairing.json", "channels.json"];
+
+    /// <summary>Die Ordner und Dateien oben im Datenordner, die dem Bouncer gehören.</summary>
+    private static IEnumerable<string> Own(string configPath) =>
+        Folders.Concat(Files).Append(Path.GetFileName(configPath)).Append(Path.GetFileName(configPath) + ".bak");
+
+    private static bool Skipped(string relative) => relative.EndsWith(".neu", StringComparison.Ordinal)
+        || relative.EndsWith("-wal", StringComparison.Ordinal) || relative.EndsWith("-shm", StringComparison.Ordinal);
+
+    /// <summary>Alles, was in die Sicherung gehört. Verweise bleiben außen vor.</summary>
+    private static IEnumerable<string> Contents(string configPath)
     {
-        var top = relative.Split('/')[0];
-        return top is Backups or Staging || top.StartsWith(Previous, StringComparison.Ordinal) || relative == "control.sock"
-            || relative.EndsWith(".neu", StringComparison.Ordinal) || relative.EndsWith("-wal", StringComparison.Ordinal) || relative.EndsWith("-shm", StringComparison.Ordinal);
+        var dataFolder = Path.GetDirectoryName(configPath)!;
+        var found = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var path in Own(configPath).Select(n => Path.Combine(dataFolder, n)))
+            if (Directory.Exists(path) && !new DirectoryInfo(path).Attributes.HasFlag(FileAttributes.ReparsePoint))
+                found.UnionWith(Directory.EnumerateFiles(path, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }));
+            else if (File.Exists(path)) found.Add(path);
+        // Zertifikat und Schlüssel, wenn sie im Datenordner liegen.
+        var listen = BouncerConfig.Parse(File.ReadAllText(configPath)).Listen;
+        foreach (var path in ((string[])[listen.Certificate, listen.Key]).Where(p => p.Length > 0).Select(Path.GetFullPath))
+            if (path.StartsWith(dataFolder + Path.DirectorySeparatorChar, StringComparison.Ordinal) && File.Exists(path)) found.Add(path);
+        return found.Where(p => !File.GetAttributes(p).HasFlag(FileAttributes.ReparsePoint)).Order(StringComparer.Ordinal);
     }
 
     /// <returns>Die Sicherung. Darin stehen Passwörter und Schlüssel, deshalb darf nur der Besitzer sie lesen.</returns>
-    public static string Create(string dataFolder, string? file)
+    public static string Create(string configPath, string? file)
     {
+        configPath = Path.GetFullPath(configPath);
+        var dataFolder = Path.GetDirectoryName(configPath)!;
         file = Path.GetFullPath(file ?? Path.Combine(dataFolder, Backups, $"bouncer-{DateTime.Now:yyyyMMdd-HHmmss}.tar.gz"));
         if (File.Exists(file)) throw new InvalidDataException(T("{0} gibt es schon.", file));
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
@@ -33,7 +57,7 @@ public static class Backup
             using var output = new FileStream(file, options);
             using var gzip = new GZipStream(output, CompressionLevel.Optimal);
             using var tar = new TarWriter(gzip, TarEntryFormat.Pax);
-            foreach (var path in Directory.EnumerateFiles(dataFolder, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
+            foreach (var path in Contents(configPath))
             {
                 var relative = Path.GetRelativePath(dataFolder, path).Replace('\\', '/');
                 if (Skipped(relative) || Path.GetFullPath(path) == file) continue;
@@ -93,13 +117,21 @@ public static class Backup
 
             var previous = Path.Combine(dataFolder, $"{Previous}{DateTime.Now:yyyyMMdd-HHmmss}");
             Directory.CreateDirectory(previous);
-            foreach (var path in Directory.EnumerateFileSystemEntries(dataFolder).ToList())
+            foreach (var name in Own(configPath))
+                if (Path.Exists(Path.Combine(dataFolder, name))) Move(Path.Combine(dataFolder, name), Path.Combine(previous, name));
+            foreach (var path in Directory.EnumerateFiles(staging, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }).ToList())
             {
-                var name = Path.GetFileName(path);
-                if (name is Backups or Staging || name.StartsWith(Previous, StringComparison.Ordinal)) continue;
-                Move(path, Path.Combine(previous, name));
+                var relative = Path.GetRelativePath(staging, path);
+                var target = Path.Combine(dataFolder, relative);
+                // Was außerhalb der eigenen Ordner schon da ist, wird ebenfalls beiseitegelegt.
+                if (File.Exists(target))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(previous, relative))!);
+                    File.Move(target, Path.Combine(previous, relative));
+                }
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Move(path, target);
             }
-            foreach (var path in Directory.EnumerateFileSystemEntries(staging).ToList()) Move(path, Path.Combine(dataFolder, Path.GetFileName(path)));
             return previous;
         }
         catch (Exception ex) when (ex is EndOfStreamException or FormatException) { throw new InvalidDataException(T("Das ist keine Sicherung des Bouncers.")); }

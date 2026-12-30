@@ -264,7 +264,7 @@ public sealed class ServerTests : IAsyncLifetime
         Assert.DoesNotContain("TAGMSG", await later.Until("PONG"));
 
         // Der Client selbst setzt sie an die nachgeholte Zeile.
-        var session = new IrcClient.Core.IrcSession(new("127.0.0.1", _server.Port, false, "a") { ServerPassword = "anna/test:geheim123" });
+        var session = new IrcClient.Core.IrcSession(new("127.0.0.1", _server!.Port, false, "a") { ServerPassword = "anna/test:geheim123" });
         _ = session.RunAsync();
         bool Shown()
         {
@@ -1082,6 +1082,67 @@ public sealed class ServerTests : IAsyncLifetime
         Directory.Delete(folder, true);
     }
 
+    [Fact]
+    public async Task A_new_password_ends_the_sessions_of_the_old_one()
+    {
+        var network = new { name = "test", host = "127.0.0.1", port = 1, tls = false, nick = "bot" };
+        var users = new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { network } } };
+        Start(users, tls: false);
+        var path = Path.Combine(_folder, "bouncer.json");
+        File.WriteAllText(path, JsonSerializer.Serialize(new { listen = new { address = "127.0.0.1", port = 1 }, users }));
+        _server!.ConfigPath = path;
+        var device = await Login("anna/test:geheim123");
+        await device.Until(" 001 ");
+        Admin.SetPassword(path, "anna", Passwords.Hash("neuesPasswort"));
+        await Assert.ThrowsAsync<IOException>(() => device.Until("kommt nie"));
+    }
+
+    [Fact]
+    public async Task Users_sharing_a_bouncer_only_add_public_servers()
+    {
+        var network = new { name = "test", host = "127.0.0.1", port = 1, tls = false, nick = "bot" };
+        var users = new[]
+        {
+            new { name = "anna", passwordHash = Passwords.Hash("geheim123"), manageScripts = true, networks = new[] { network } },
+            new { name = "bert", passwordHash = Passwords.Hash("geheim456"), manageScripts = false, networks = new[] { network } },
+        };
+        Start(users, tls: false);
+        var path = Path.Combine(_folder, "bouncer.json");
+        File.WriteAllText(path, JsonSerializer.Serialize(new { listen = new { address = "127.0.0.1", port = 1 }, users }));
+        _server!.ConfigPath = path;
+        bool PublicOnly(int user, string name) => BouncerConfig.Parse(File.ReadAllText(path)).Users[user].Networks.Single(n => n.Name == name).PublicOnly;
+
+        foreach (var (user, password, index) in new[] { ("bert", "geheim456", 1), ("anna", "geheim123", 0) })
+        {
+            var device = await Login($"{user}/test:{password}");
+            await device.Send("PRIVMSG *modernirc :HELLO 2");
+            await device.Until("ADMIN ON 1");
+            Assert.True((await Admin_(device, "1", new { op = "addNetwork", network = "zwei", host = "127.0.0.1", port = 1, tls = false, nick = "n" })).GetProperty("ok").GetBoolean());
+            Assert.Equal(user == "bert", PublicOnly(index, "zwei"));
+            if (user != "bert") continue;
+            for (var i = 2; i < BouncerServer.MaxDeviceNetworks; i++)
+                Assert.True((await Admin_(device, $"a{i}", new { op = "addNetwork", network = $"n{i}", host = "127.0.0.1", port = 1, tls = false, nick = "n" })).GetProperty("ok").GetBoolean());
+            Assert.False((await Admin_(device, "zu", new { op = "addNetwork", network = "zuviel", host = "127.0.0.1", port = 1, tls = false, nick = "n" })).GetProperty("ok").GetBoolean());
+        }
+    }
+
+    [Fact]
+    public async Task Makes_room_when_strangers_fill_up_the_places()
+    {
+        var network = new { name = "test", host = "127.0.0.1", port = 1, tls = false, nick = "bot" };
+        Start(new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { network } } }, tls: false);
+        var address = $"127.0.0.1:{_server!.Port}";
+        // Eine Adresse allein darf nur wenige offen halten, deshalb kommen sie hier von mehreren.
+        var idle = new List<Peer>();
+        for (var i = 0; i < BouncerServer.MaxUnauthenticated; i++) idle.Add(await Plain(address, $"127.0.0.{2 + i / BouncerServer.MaxPending}"));
+        await Task.Delay(500, _stop.Token);
+        var device = await Plain(address);
+        await device.Send("PASS :anna/test:geheim123", "NICK a", "USER a 0 * :a");
+        await device.Until(" 001 ");
+        // Die älteste hat Platz gemacht.
+        Assert.Equal("", await idle[0].Line());
+    }
+
     [Theory]
     [InlineData("8.8.8.8", true)]
     [InlineData("127.0.0.1", false)]
@@ -1089,6 +1150,9 @@ public sealed class ServerTests : IAsyncLifetime
     [InlineData("192.168.0.1", false)]
     [InlineData("100.64.0.1", false)]
     [InlineData("::ffff:127.0.0.1", false)]
+    [InlineData("192.0.2.1", false)]
+    [InlineData("2002:7f00:1::1", false)]
+    [InlineData("2001:0:1::1", false)]
     [InlineData("fd00::1", false)]
     [InlineData("2a00:1450::1", true)]
     public void Relay_never_connects_into_private_networks(string address, bool allowed) => Assert.Equal(allowed, DccRequest.IsPublic(IPAddress.Parse(address)));
@@ -1139,9 +1203,9 @@ public sealed class ServerTests : IAsyncLifetime
     public void Counts_attempts_per_connection_not_per_ipv6_address(string address, string counted) =>
         Assert.Equal(IPAddress.Parse(counted), BouncerServer.Source(IPAddress.Parse(address)));
 
-    private async Task<Peer> Plain(string server)
+    private async Task<Peer> Plain(string server, string? from = null)
     {
-        var tcp = new TcpClient();
+        var tcp = from is null ? new TcpClient() : new TcpClient(new IPEndPoint(IPAddress.Parse(from), 0));
         await tcp.ConnectAsync(server.Split(':')[0], int.Parse(server.Split(':')[1]), _stop.Token);
         var peer = new Peer(tcp, tcp.GetStream(), _stop.Token);
         _devices.Add(peer);

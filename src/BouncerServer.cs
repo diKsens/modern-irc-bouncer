@@ -14,6 +14,8 @@ public sealed partial class BouncerServer
     private const int MaxFailures = 5;
     /// <summary>So viele noch nicht angemeldete Verbindungen darf eine Adresse gleichzeitig offen halten.</summary>
     internal const int MaxPending = 40;
+    /// <summary>Für alle Adressen zusammen. Der Rest der Plätze bleibt angemeldeten Geräten.</summary>
+    internal const int MaxUnauthenticated = 150;
     private static readonly TimeSpan BlockTime = TimeSpan.FromMinutes(10);
 
     private BouncerConfig _config;
@@ -21,7 +23,8 @@ public sealed partial class BouncerServer
     private volatile Dictionary<string, (UserConfig User, Dictionary<string, Network> Networks)> _users = new(StringComparer.OrdinalIgnoreCase);
     private readonly ChannelStore _store;
     private readonly Dictionary<IPAddress, (int Failures, DateTime Since)> _failures = [];
-    private readonly Dictionary<IPAddress, int> _pending = [];
+    /// <summary>Noch nicht angemeldete Verbindungen, die älteste vorn.</summary>
+    private readonly List<(IPAddress Source, TcpClient Client)> _pending = [];
     private readonly SemaphoreSlim _hashing = new(2);
     private readonly SemaphoreSlim _connections = new(MaxConnections);
     private readonly string _unknownUserHash = Passwords.Hash(Guid.NewGuid().ToString());
@@ -38,6 +41,7 @@ public sealed partial class BouncerServer
         Relay = new Relay(config.Dcc) { OffersTunnel = config.UsesTls && config.Previews };
         Ident = new IdentServer(config.Ident);
         _store = new ChannelStore(Path.Combine(dataFolder, "channels.json"));
+        _store.Keep(config.Users.Select(u => u.Name));
         Storage.Migrate(config, dataFolder);
         foreach (var user in config.Users)
             _users[user.Name] = (user, user.Networks.ToDictionary(n => n.Name, n => Create(user.Name, n), StringComparer.OrdinalIgnoreCase));
@@ -133,22 +137,30 @@ public sealed partial class BouncerServer
         return new IPAddress(bytes);
     }
 
-    /// <returns>Gibt den Platz wieder frei, sobald die Verbindung angemeldet oder zu Ende ist. Null, wenn keiner frei ist.</returns>
-    private Action? Reserve(IPAddress remote)
+    /// <summary>
+    /// Sind zu viele unangemeldet, weicht die älteste Verbindung der Adresse mit den meisten. So können auch mehrere Adressen
+    /// zusammen niemanden aussperren.
+    /// </summary>
+    /// <returns>Gibt den Platz wieder frei, sobald die Verbindung angemeldet oder zu Ende ist. Null, wenn die Adresse schon zu viele offen hat.</returns>
+    private Action? Reserve(IPAddress remote, TcpClient client)
     {
-        var source = Source(remote);
+        var entry = (Source: Source(remote), Client: client);
         lock (_pending)
         {
-            var count = _pending.GetValueOrDefault(source);
-            if (count >= MaxPending) return null;
-            _pending[source] = count + 1;
+            if (_pending.Count(p => p.Source.Equals(entry.Source)) >= MaxPending) return null;
+            if (_pending.Count >= MaxUnauthenticated)
+            {
+                var busiest = _pending.GroupBy(p => p.Source).MaxBy(g => g.Count())!.First();
+                _pending.Remove(busiest);
+                // Nur die Leitung kappen, aufgeräumt wird dort, wo sie bedient wird.
+                try { busiest.Client.Client.Shutdown(SocketShutdown.Both); }
+                catch (Exception ex) when (ex is SocketException or ObjectDisposedException or NullReferenceException) { }
+            }
+            _pending.Add(entry);
         }
-        var freed = 0;
         return () =>
         {
-            if (Interlocked.Exchange(ref freed, 1) != 0) return;
-            lock (_pending)
-                if (--_pending[source] == 0) _pending.Remove(source);
+            lock (_pending) _pending.Remove(entry);
         };
     }
 
@@ -160,7 +172,7 @@ public sealed partial class BouncerServer
             using (client)
             {
                 var remote = ((IPEndPoint)client.Client.RemoteEndPoint!).Address;
-                if (IsBlocked(remote) || (release = Reserve(remote)) is null) return;
+                if (IsBlocked(remote) || (release = Reserve(remote, client)) is null) return;
                 Stream stream = client.GetStream();
                 var fingerprint = "";
                 if (_config.UsesTls)
@@ -241,8 +253,8 @@ public sealed partial class BouncerServer
 
     /// <summary>Ein hinterlegtes Zertifikat ersetzt das Passwort.</summary>
     /// <param name="login">Nutzer und Netz als "nutzer/netz" und das Passwort, beides darf bei einem Zertifikat leer sein.</param>
-    /// <returns>Nutzer und Netz oder null bei falscher Anmeldung.</returns>
-    public async Task<(string User, Network? Network)?> LoginAsync(IPAddress remote, string fingerprint, (string Login, string Password) login, CancellationToken ct)
+    /// <returns>Nutzer und Netz und ob das Passwort zählte, oder null bei falscher Anmeldung.</returns>
+    public async Task<(string User, Network? Network, bool ByPassword)?> LoginAsync(IPAddress remote, string fingerprint, (string Login, string Password) login, CancellationToken ct)
     {
         // "nutzer/netz@gerät": Der Gerätename ist wie bei soju erlaubt und wird noch nicht gebraucht.
         var parts = login.Login.Split('@')[0].Split('/', 2);
@@ -252,7 +264,8 @@ public sealed partial class BouncerServer
         var user = owners.FirstOrDefault(u => u.User.Name.Equals(parts[0], StringComparison.OrdinalIgnoreCase));
         // Gehört das Zertifikat nur einem Nutzer, reicht der Name des Netzes oder gar nichts.
         if (user.User is null && owners.Count == 1 && !_users.ContainsKey(parts[0])) user = owners[0];
-        if (user.User is null) user = await CheckPasswordAsync(remote, parts[0], login.Password, ct);
+        var byPassword = user.User is null;
+        if (byPassword) user = await CheckPasswordAsync(remote, parts[0], login.Password, ct);
 
         if (user.User is null)
         {
@@ -261,11 +274,11 @@ public sealed partial class BouncerServer
         }
 
         // Ohne ein einziges Netz meldet er sich an, um das erste anzulegen.
-        if (user.Networks.Count == 0) return (user.User.Name, null);
+        if (user.Networks.Count == 0) return (user.User.Name, null, byPassword);
         var name = parts.Length > 1 ? parts[1] : user.Networks.ContainsKey(parts[0]) ? parts[0] : "";
         var network = name.Length > 0 ? user.Networks.GetValueOrDefault(name) : user.Networks.Count == 1 ? user.Networks.Values.First() : null;
         if (network is null) Log.Write(T("{0}: unbekanntes Netz von {1}", user.User.Name, remote));
-        return network is null ? null : (user.User.Name, network);
+        return network is null ? null : (user.User.Name, network, byPassword);
     }
 
     /// <returns>Nutzer und seine Netze mit Nick, oder null bei einem falschen Code.</returns>
