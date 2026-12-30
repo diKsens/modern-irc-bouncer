@@ -150,7 +150,10 @@ public sealed class BouncerConfig
 
     public bool UsesTls => Listen.Certificate.Length > 0;
 
-    public IPAddress ListenAddress => Listen.Address == "*" ? IPAddress.IPv6Any : IPAddress.Parse(Listen.Address);
+    /// <summary>"*" heißt IPv6 und IPv4, auf Servern ganz ohne IPv6 nur IPv4.</summary>
+    public static IPAddress Everywhere => System.Net.Sockets.Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any;
+
+    public IPAddress ListenAddress => Listen.Address == "*" ? Everywhere : IPAddress.Parse(Listen.Address);
 
     private void Check()
     {

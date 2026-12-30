@@ -497,3 +497,7 @@ channels.json
 devices.json
 pairing.json
 *.pem
+
+# setup.sh und update.sh
+.deployed
+compose.override.yml

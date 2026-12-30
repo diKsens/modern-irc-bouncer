@@ -47,7 +47,7 @@ public sealed partial class BouncerServer
             _users[user.Name] = (user, user.Networks.ToDictionary(n => n.Name, n => Create(user.Name, n), StringComparer.OrdinalIgnoreCase));
         if (config.UsesTls) LoadCertificate(); // Fehler gleich beim Start zeigen.
         _listener = new TcpListener(config.ListenAddress, config.Listen.Port);
-        if (config.Listen.Address == "*") _listener.Server.DualMode = true;
+        if (config.Listen.Address == "*" && config.ListenAddress.AddressFamily == AddressFamily.InterNetworkV6) _listener.Server.DualMode = true;
     }
 
     private readonly string _dataFolder;

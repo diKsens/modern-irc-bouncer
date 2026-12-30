@@ -21,9 +21,36 @@ Ein Bouncer für [Modern IRC Client](https://github.com/diKsens/modern-irc-clien
 
 ## Einrichten
 
+Auf einem Linux-Server:
+
 ```sh
-git clone --recurse-submodules <dieses Repository>
+git clone --recurse-submodules https://github.com/diKsens/modern-irc-bouncer.git
 cd modern-irc-bouncer
+./setup.sh
+```
+
+`setup.sh` fragt, was es braucht, installiert Docker, falls es fehlt (nach Rückfrage), holt ein Zertifikat von Let's Encrypt, legt den ersten Nutzer an, startet den Bouncer und zeigt den Kopplungscode für deinen Client. Für Let's Encrypt muss ein Name auf den Server zeigen und Port 80 von außen erreichbar sein; läuft dort schon ein Webserver, gib `--webroot <ordner>` an. Mit eigenen Zertifikatsdateien: `./setup.sh --cert fullchain.pem --key privkey.pem`. Alle Optionen: `./setup.sh --help`. Eine vorhandene Einrichtung überschreibt es nie.
+
+### Aktualisieren
+
+```sh
+./update.sh
+```
+
+Es baut die neue Version, während die alte weiterläuft, hält den Bouncer kurz an, sichert die Daten nach `data/backups/` und startet die neue. Scheitert das Bauen oder der Start, geht es zurück zur vorigen Version samt ihren Daten; was dazwischen ankam, liegt in `data/before-restore-…`. Die letzten fünf dieser Sicherungen bleiben, darin stehen Passwörter und Schlüssel. `./update.sh --rebuild` baut auch ohne neue Version neu, z. B. für Sicherheitsupdates von .NET.
+
+Ändere nicht `compose.yml` selbst, sonst kann ein Update daran hängen bleiben. Eigene Einstellungen gehören in `compose.override.yml`, die Compose mitliest:
+
+```yaml
+services:
+  bouncer:
+    ports:
+      - "113:113"
+```
+
+### Von Hand
+
+```sh
 mkdir data && cp bouncer.example.json data/bouncer.json
 docker compose build
 docker compose run --rm -it bouncer hash     # Ergebnis bei passwordHash eintragen
@@ -82,7 +109,7 @@ docker compose exec bouncer bouncer help      # alle Befehle
 - `deluser` löscht keine Nachrichten: Archiv, Skripte und Einstellungen wandern nach `data/removed/`.
 - `backup` schreibt nach `data/backups/`. Darin stehen Passwörter und Schlüssel. Zurückspielen nur bei angehaltenem Bouncer: `docker compose stop bouncer`, dann `docker compose run --rm bouncer restore /data/backups/<datei>`, dann `docker compose up -d`. Der bisherige Stand bleibt unter `data/before-restore-…`.
 - `--json` gibt die Antwort für eigene Skripte aus.
-- Die Ausgabe ist englisch. Für Deutsch in `compose.yml` beim Dienst `environment: { LANG: de_DE.UTF-8 }` eintragen.
+- Die Ausgabe ist englisch. Für Deutsch in `compose.override.yml` beim Dienst `environment: { LANG: de_DE.UTF-8 }` eintragen.
 - Ohne Docker: `modern-irc-bouncer status data/bouncer.json`, oder die Variable `MODERNIRC_CONFIG` setzen.
 
 ## Client-Zertifikat von Hand
@@ -136,7 +163,7 @@ Was du tippst, auch ein Passwort, kann im Fenster und in den Logs deines Clients
 
 ## Ident
 
-Ohne Ident zeigt ein Netz den Nutzernamen mit Tilde (`~anna`). Mit `"ident": { "port": 113 }` in `bouncer.json`, der Portfreigabe `113:113` in `compose.yml` und offenem TCP-Port 113 in der Firewall beantwortet der Bouncer die Rückfrage des Netzes. Er nennt den Namen nur für seine eigenen Verbindungen und nur dem Server am anderen Ende, allen anderen antwortet er nicht. Außerhalb von Docker braucht Port 113 das Recht, niedrige Ports zu öffnen.
+Ohne Ident zeigt ein Netz den Nutzernamen mit Tilde (`~anna`). Mit `"ident": { "port": 113 }` in `bouncer.json`, der Portfreigabe `113:113` in `compose.override.yml` und offenem TCP-Port 113 in der Firewall beantwortet der Bouncer die Rückfrage des Netzes. Er nennt den Namen nur für seine eigenen Verbindungen und nur dem Server am anderen Ende, allen anderen antwortet er nicht. Außerhalb von Docker braucht Port 113 das Recht, niedrige Ports zu öffnen.
 
 ## Skripte
 

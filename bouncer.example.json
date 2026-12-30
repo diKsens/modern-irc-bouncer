@@ -8,8 +8,8 @@
   // DCC-Relais für Geräte hinter CGNAT: öffentliche IP des Servers eintragen und die Ports freigeben.
   // DCC relay for devices behind CGNAT: set the server's public IP and open the ports.
   // "dcc": { "address": "203.0.113.5", "firstPort": 50000, "lastPort": 50009, "maxSizeMb": 0 },
-  // Ident (RFC 1413), damit der Nutzername ohne Tilde erscheint. Port 113 auch in compose.yml freigeben.
-  // Ident, so the user name shows without a tilde. Also open port 113 in compose.yml.
+  // Ident (RFC 1413), damit der Nutzername ohne Tilde erscheint. Port 113 auch in compose.override.yml freigeben.
+  // Ident, so the user name shows without a tilde. Also open port 113 in compose.override.yml.
   // "ident": { "port": 113 },
   "users": [
     {
