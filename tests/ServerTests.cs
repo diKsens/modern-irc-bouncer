@@ -173,7 +173,8 @@ public sealed class ServerTests : IAsyncLifetime
         foreach (var name in new[] { "../x.js", "/etc/x.js", ".x.js", "x.sh", "a\\b.js" })
             Assert.False(Ok(await Ask(device, new { op = "writeScript", network = "test", name, text })), name);
         Assert.True((await Ask(device, new { op = "writeScript", network = "test", name = "a.js", text })).GetProperty("created").GetBoolean());
-        Assert.Equal(text, File.ReadAllText(Path.Combine(folder, "a.js")));
+        var shared = Path.Combine(_folder, "shared-scripts", "a.js");
+        Assert.Equal(text, File.ReadAllText(shared));
 
         async Task<JsonElement> Only() => Assert.Single((await Ask(device, new { op = "listScripts", network = "test" })).GetProperty("scripts").EnumerateArray().ToArray());
         Assert.False((await Only()).GetProperty("active").GetBoolean());
@@ -187,7 +188,18 @@ public sealed class ServerTests : IAsyncLifetime
         await device.Until("a.js ");
         Assert.False((await Only()).GetProperty("active").GetBoolean());
         Assert.True(Ok(await Ask(device, new { op = "deleteScript", network = "test", name = "a.js" })));
-        Assert.False(File.Exists(Path.Combine(folder, "a.js")));
+        Assert.False(File.Exists(shared));
+
+        // Eine von Hand abgelegte Datei gehört nur zu diesem Netz und läuft wie bisher gleich.
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "eigen.js"), "alt");
+        var mine = await Only();
+        Assert.True(mine.GetProperty("active").GetBoolean());
+        Assert.False(mine.GetProperty("shared").GetBoolean());
+        Assert.True(Ok(await Ask(device, new { op = "writeScript", network = "test", name = "eigen.js", text = "neu", replace = true })));
+        Assert.Equal("neu", File.ReadAllText(Path.Combine(folder, "eigen.js")));
+        Assert.True(Ok(await Ask(device, new { op = "deleteScript", network = "test", name = "eigen.js" })));
+        Assert.True(Ok(await Ask(device, new { op = "writeScript", network = "test", name = "g.js", text = "eins" })));
 
         var other = await Login("bert/test:geheim456");
         await other.Send("PRIVMSG *modernirc :HELLO 2");
@@ -201,17 +213,28 @@ public sealed class ServerTests : IAsyncLifetime
         })
             Assert.False(Ok(await Ask(other, request)));
         Assert.False(Directory.Exists(Path.Combine(_folder, "scripts", "bert")));
+
+        // Das gemeinsame Skript startet jeder nur für sich.
+        async Task<bool> Active(Peer peer) => Assert.Single((await Ask(peer, new { op = "listScripts", network = "test" })).GetProperty("scripts").EnumerateArray().ToArray()).GetProperty("active").GetBoolean();
+        Assert.False(await Active(other));
+        Assert.True(Ok(await Ask(other, new { op = "setScript", network = "test", name = "g.js", active = true })));
+        Assert.True(await Active(other));
+        Assert.False(await Active(device));
+        // Nach Löschen und neuem Hochladen ist es wieder für alle angehalten.
+        Assert.True(Ok(await Ask(device, new { op = "deleteScript", network = "test", name = "g.js" })));
+        Assert.True(Ok(await Ask(device, new { op = "writeScript", network = "test", name = "g.js", text = "zwei" })));
+        Assert.False(await Active(other));
     }
 
     [Fact]
-    public void Script_management_is_switched_on_from_the_command_line()
+    public void The_admin_is_set_from_the_command_line()
     {
         var config = Path.Combine(_folder, "bouncer.json");
         File.WriteAllText(config, """{ "listen": { "address": "127.0.0.1" }, "users": [ { "name": "anna", "passwordHash": "%" } ] }""".Replace("%", Passwords.Hash("geheim123")));
-        Admin.AllowScripts(config, "Anna", true);
-        Assert.True(BouncerConfig.Parse(File.ReadAllText(config)).Users[0].ManageScripts);
-        Admin.AllowScripts(config, "anna", false);
-        Assert.False(BouncerConfig.Parse(File.ReadAllText(config)).Users[0].ManageScripts);
+        Admin.SetAdmin(config, "Anna", true);
+        Assert.True(BouncerConfig.Parse(File.ReadAllText(config)).Users[0].IsAdmin);
+        Admin.SetAdmin(config, "anna", false);
+        Assert.False(BouncerConfig.Parse(File.ReadAllText(config)).Users[0].IsAdmin);
     }
 
     /// <summary>ngircd kann weder echo-message noch Zurückziehen, deshalb spielt der Test hier selbst das Netz.</summary>
@@ -372,7 +395,7 @@ public sealed class ServerTests : IAsyncLifetime
         var (nick, channel) = ("v" + Random.Shared.Next(10000, 99999), "#v" + Random.Shared.Next(10000, 99999));
         var (host, port) = (Upstream.Split(':')[0], int.Parse(Upstream.Split(':')[1]));
         var first = new { name = "test", host, port, tls = false, nick, accountPassword = "geheim-netz" };
-        var users = new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { first } } };
+        var users = new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), admin = true, networks = new[] { first } } };
         Start(users, tls: false);
         var path = Path.Combine(_folder, "bouncer.json");
         File.WriteAllText(path, "// Kommentar\n" + JsonSerializer.Serialize(new { listen = new { address = "127.0.0.1", port = 1 }, users }));
@@ -436,7 +459,7 @@ public sealed class ServerTests : IAsyncLifetime
         var channel = "#" + nick;
         var (host, port) = (Upstream.Split(':')[0], int.Parse(Upstream.Split(':')[1]));
         var network = new { name = "test", host, port, tls = false, nick, accountPassword = "sehrgeheim" };
-        var users = new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { network } } };
+        var users = new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), admin = true, networks = new[] { network } } };
         Start(users, tls: false);
         var config = Path.Combine(_folder, "bouncer.json");
         File.WriteAllText(config, JsonSerializer.Serialize(new { listen = new { address = "127.0.0.1", port = 6697 }, users, dcc = new { address = "" } }));
@@ -517,8 +540,8 @@ public sealed class ServerTests : IAsyncLifetime
         object Net(string name) => new { name, host = "127.0.0.1", port = 1, tls = false, nick = "n" };
         var users = new[]
         {
-            new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = new[] { Net("test") } },
-            new { name = "anna_b", passwordHash = Passwords.Hash("geheim456"), networks = new[] { Net("priv"), Net("alt") } },
+            new { name = "anna", passwordHash = Passwords.Hash("geheim123"), admin = true, networks = new[] { Net("test") } },
+            new { name = "anna_b", passwordHash = Passwords.Hash("geheim456"), admin = false, networks = new[] { Net("priv"), Net("alt") } },
         };
         Start(users, tls: false);
         var config = Path.Combine(_folder, "bouncer.json");
@@ -1098,32 +1121,56 @@ public sealed class ServerTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Users_sharing_a_bouncer_only_add_public_servers()
+    public async Task Only_the_admin_sets_servers_and_the_others_choose_from_them()
     {
-        var network = new { name = "test", host = "127.0.0.1", port = 1, tls = false, nick = "bot" };
-        var users = new[]
+        object Net(string name, int port) => new { name, host = "127.0.0.1", port, tls = false, nick = "bot" };
+        var users = new object[]
         {
-            new { name = "anna", passwordHash = Passwords.Hash("geheim123"), manageScripts = true, networks = new[] { network } },
-            new { name = "bert", passwordHash = Passwords.Hash("geheim456"), manageScripts = false, networks = new[] { network } },
+            new { name = "anna", passwordHash = Passwords.Hash("geheim123"), admin = true, networks = new[] { Net("test", 1), Net("zwei", 2) } },
+            new { name = "bert", passwordHash = Passwords.Hash("geheim456"), networks = new[] { Net("test", 1), Net("alt", 9) } },
         };
         Start(users, tls: false);
         var path = Path.Combine(_folder, "bouncer.json");
         File.WriteAllText(path, JsonSerializer.Serialize(new { listen = new { address = "127.0.0.1", port = 1 }, users }));
         _server!.ConfigPath = path;
-        bool PublicOnly(int user, string name) => BouncerConfig.Parse(File.ReadAllText(path)).Users[user].Networks.Single(n => n.Name == name).PublicOnly;
-
-        foreach (var (user, password, index) in new[] { ("bert", "geheim456", 1), ("anna", "geheim123", 0) })
+        NetworkConfig Saved(int user, string name) => BouncerConfig.Parse(File.ReadAllText(path)).Users[user].Networks.Single(n => n.Name == name);
+        async Task<Peer> Manager(string login)
         {
-            var device = await Login($"{user}/test:{password}");
-            await device.Send("PRIVMSG *modernirc :HELLO 2");
-            await device.Until("ADMIN ON 1");
-            Assert.True((await Admin_(device, "1", new { op = "addNetwork", network = "zwei", host = "127.0.0.1", port = 1, tls = false, nick = "n" })).GetProperty("ok").GetBoolean());
-            Assert.Equal(user == "bert", PublicOnly(index, "zwei"));
-            if (user != "bert") continue;
-            for (var i = 2; i < BouncerServer.MaxDeviceNetworks; i++)
-                Assert.True((await Admin_(device, $"a{i}", new { op = "addNetwork", network = $"n{i}", host = "127.0.0.1", port = 1, tls = false, nick = "n" })).GetProperty("ok").GetBoolean());
-            Assert.False((await Admin_(device, "zu", new { op = "addNetwork", network = "zuviel", host = "127.0.0.1", port = 1, tls = false, nick = "n" })).GetProperty("ok").GetBoolean());
+            var peer = await Login(login);
+            await peer.Send("PRIVMSG *modernirc :HELLO 2");
+            await peer.Until("ADMIN ON 1");
+            return peer;
         }
+        var number = 0;
+        async Task<bool> Ok(Peer peer, object request) => (await Admin_(peer, $"{++number}", request)).GetProperty("ok").GetBoolean();
+
+        var bert = await Manager("bert/test:geheim456");
+        var state = await Admin_(bert, "get", new { op = "get" });
+        Assert.False(state.GetProperty("admin").GetBoolean());
+        Assert.Equal(["test", "zwei"], state.GetProperty("available").EnumerateArray().Select(n => n.GetProperty("name").GetString()!).Order());
+
+        foreach (var request in new object[]
+        {
+            new { op = "addNetwork", network = "eigen", host = "127.0.0.1", port = 3, tls = false, nick = "n" },
+            new { op = "addNetwork", network = "zwei", host = "127.0.0.1", port = 3, tls = false, nick = "n" },
+            new { op = "setNetwork", network = "test", port = 3 },
+            new { op = "setNetwork", network = "alt", host = "example.org" },
+            new { op = "setNetwork", network = "test", newName = "anders" },
+        })
+            Assert.False(await Ok(bert, request));
+        await bert.Send("PRIVMSG *bouncer :setserver example.org");
+        await bert.Until("dmin");
+
+        Assert.True(await Ok(bert, new { op = "addNetwork", network = "ZWEI", nick = "berti" }));
+        Assert.Equal(("zwei", 2, "berti"), (Saved(1, "zwei").Name, Saved(1, "zwei").Port, Saved(1, "zwei").Nick));
+        Assert.True(await Ok(bert, new { op = "setNetwork", network = "test", nick = "neu", accountPassword = "pw" }));
+
+        // Zieht der Admin ein Netz um, gilt das auch für alle, die es gewählt haben, deren Passwörter gehen nicht mit.
+        var anna = await Manager("anna/test:geheim123");
+        Assert.True(await Ok(anna, new { op = "setNetwork", network = "test", port = 4 }));
+        Assert.Equal((4, "neu", ""), (Saved(1, "test").Port, Saved(1, "test").Nick, Saved(1, "test").AccountPassword));
+        Assert.Equal(9, Saved(1, "alt").Port);
+        Assert.True(await Ok(anna, new { op = "addNetwork", network = "drei", host = "127.0.0.1", port = 5, tls = false, nick = "n" }));
     }
 
     [Fact]

@@ -14,6 +14,8 @@
   "users": [
     {
       "name": "anna",
+      // Admin: legt Netze an und verwaltet Skripte / adds networks and manages scripts
+      "admin": true,
       // modern-irc-bouncer hash
       "passwordHash": "",
       // modern-irc-bouncer fingerprint client.pem

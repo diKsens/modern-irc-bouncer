@@ -18,7 +18,7 @@ public sealed partial class BouncerServer
         {
             lock (_change)
             {
-                if (current is not null || words[0].ToLowerInvariant() is "addnetwork" or "networks") return Command(client, current, nick, text, words);
+                if (current is not null || words[0].ToLowerInvariant() is "addnetwork" or "networks" or "available") return Command(client, current, nick, text, words);
                 // Ohne Netz gibt es nichts einzustellen.
                 return words[0].ToLowerInvariant() is "status" or "delnetwork" or "rename" or "setserver" or "addserver" or "delserver"
                     or "set" or "unset" or "away" or "autoop" or "join" or "part" or "reconnect" or "jump" ? [T("Noch kein Netz eingerichtet. Lege zuerst eines mit addnetwork an.")] : null;
@@ -64,6 +64,14 @@ public sealed partial class BouncerServer
 
         switch (command)
         {
+            case "available" when count == 0:
+                var offered = Offered();
+                return offered.Count == 0 ? [T("Es steht noch kein Netz zur Auswahl.")]
+                    : [.. offered.Select(n => $"{n.Name}: {n.Host}:{(n.Tls ? "+" : "")}{n.Port}")];
+            // Ohne Serveradresse ist es eine Auswahl, mehr geht für andere als den Admin nicht.
+            case "addnetwork" when count is 1 or 2 && (count == 1 || !IsAdmin(client.Account)):
+                Do("addNetwork", [("network", words[1]), ("nick", words.ElementAtOrDefault(2) ?? current?.Nick ?? nick)]);
+                return [T("{0} ist angelegt. Im Client legst du dafür einen Eintrag mit dem Konto {1}/{0} an.", words[1], client.Account)];
             case "networks" when count == 0:
                 return _users[client.Account].Networks.Values.Select(n => Summary(n.Describe())).ToList();
             case "status" when count == 0:
@@ -141,7 +149,7 @@ public sealed partial class BouncerServer
                 return [T("Der Bouncer verbindet neu.")];
             default:
                 // Bekannter Befehl, falsch benutzt: die Hilfe zeigen. Alles andere übernimmt Commands.
-                return command is "networks" or "status" or "addnetwork" or "delnetwork" or "rename" or "setserver" or "addserver" or "delserver"
+                return command is "networks" or "status" or "available" or "addnetwork" or "delnetwork" or "rename" or "setserver" or "addserver" or "delserver"
                     or "set" or "unset" or "away" or "autoop" or "join" or "part" or "reconnect" or "jump" ? ManageHelp : null;
         }
     }
@@ -149,8 +157,10 @@ public sealed partial class BouncerServer
     internal static IReadOnlyList<string> ManageHelp =>
     [
         "networks, status: " + T("Netze und Stand anzeigen"),
-        "addnetwork <name> <host> [[+]port] [nick], delnetwork <name>, rename <name>: " + T("Netze verwalten, +port steht für TLS"),
-        "setserver <host> [[+]port], addserver <host> [[+]port], delserver <host> [port]: " + T("Server und Ersatzserver"),
+        "available, addnetwork <name> [nick]: " + T("Netze zur Auswahl zeigen und eines davon anlegen"),
+        "addnetwork <name> <host> [[+]port] [nick], rename <name>: " + T("Neue Netze, nur für den Admin, +port steht für TLS"),
+        "delnetwork <name>: " + T("Netz entfernen"),
+        "setserver <host> [[+]port], addserver <host> [[+]port], delserver <host> [port]: " + T("Server und Ersatzserver, nur für den Admin"),
         "join <#channel> [key], part <#channel>, reconnect: " + T("Channels und Verbindung"),
         "autoop add|remove <#channel>: " + T("Operator holen lassen"),
         "away <text>|off|default: " + T("Abwesenheit, solange kein Gerät da ist"),

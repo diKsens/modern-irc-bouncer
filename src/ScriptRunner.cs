@@ -9,10 +9,11 @@ using IrcClient.Scripting;
 namespace IrcClient.Bouncer;
 
 /// <summary>
-/// Die Skripte eines Netzes aus "scripts/nutzer/netz/", in denselben Sprachen wie im Client.
+/// Die Skripte eines Netzes, in denselben Sprachen wie im Client: die eigenen aus "scripts/nutzer/netz/", die laufen,
+/// bis man sie anhält, und die gemeinsamen aus "shared-scripts/", die erst laufen, wenn man sie startet.
 /// Sie sehen das Netz wie ein Gerät: Eine eigene Sitzung des gemeinsamen Kerns meldet sich nur innerhalb des Prozesses an.
 /// </summary>
-public sealed class ScriptRunner(BouncerServer server, Network network, string folder, string name)
+public sealed class ScriptRunner(BouncerServer server, Network network, string folder, string shared, string name)
 {
     private readonly PumpContext _context = new();
     private volatile bool _reload;
@@ -22,6 +23,8 @@ public sealed class ScriptRunner(BouncerServer server, Network network, string f
 
     /// <summary>Namen der angehaltenen Skripte, einer je Zeile. Keine Skriptsprache, wird also nie geladen.</summary>
     private const string DisabledFile = ".disabled";
+    /// <summary>Namen der gestarteten gemeinsamen Skripte, einer je Zeile.</summary>
+    private const string EnabledFile = ".enabled";
     public const int MaxScriptLength = 100_000;
     private const int MaxScripts = 100;
 
@@ -31,16 +34,22 @@ public sealed class ScriptRunner(BouncerServer server, Network network, string f
     public void Reload() => _reload = true;
 
     /// <summary>Je Skript eine Zeile mit dem letzten Fehler, für "/msg *bouncer scripts".</summary>
-    public IReadOnlyList<string> Status => [.. List().Select(s => !s.Active ? $"{s.Name} ({T("angehalten")})" : s.Error is { } error ? $"{s.Name}: {error}" : s.Name)];
+    public IReadOnlyList<string> Status => [.. List().Select(s => (s.Shared ? $"{s.Name} [{T("gemeinsam")}]" : s.Name)
+        + (!s.Active ? $" ({T("angehalten")})" : s.Error is { } error ? $": {error}" : ""))];
 
     /// <summary>Alle Skripte des Ordners, ob sie laufen sollen und ihr letzter Fehler.</summary>
-    public IReadOnlyList<(string Name, bool Active, string? Error)> List()
+    public IReadOnlyList<(string Name, bool Active, string? Error, bool Shared)> List()
     {
         lock (_files)
         {
-            var disabled = Disabled();
+            var own = Names(Folder);
+            var disabled = Lines(DisabledFile);
+            var enabled = Lines(EnabledFile);
             var errors = _errors;
-            return [.. Names().Select(n => (n, !disabled.Contains(n), disabled.Contains(n) ? null : errors.GetValueOrDefault(n)))];
+            return [.. own.Select(n => (Name: n, Active: !disabled.Contains(n), Shared: false))
+                .Concat(Names(shared).Except(own, StringComparer.Ordinal).Select(n => (Name: n, Active: enabled.Contains(n), Shared: true)))
+                .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(s => (s.Name, s.Active, s.Active ? errors.GetValueOrDefault(s.Name) : null, s.Shared))];
         }
     }
 
@@ -55,55 +64,82 @@ public sealed class ScriptRunner(BouncerServer server, Network network, string f
         }
     }
 
-    /// <summary>Legt das Skript an oder ersetzt es. Ein neues bleibt angehalten, bis man es startet, ein laufendes wird neu geladen.</summary>
-    /// <returns>Ob es neu ist.</returns>
-    public bool Write(string name, string text)
+    /// <summary>
+    /// Ersetzt ein eigenes oder gemeinsames Skript oder legt ein neues gemeinsames an. Ein neues bleibt für alle angehalten,
+    /// bis sie es starten.
+    /// </summary>
+    /// <returns>Ob es neu ist und ob es ein gemeinsames ist.</returns>
+    public (bool New, bool Shared) Write(string name, string text)
     {
         CheckName(name);
         if (text.Length > MaxScriptLength) throw TooLong();
         lock (_files)
         {
-            Directory.CreateDirectory(Folder);
-            var path = Path.Combine(Folder, name);
+            var own = File.Exists(Path.Combine(Folder, name));
+            var target = own ? Folder : shared;
+            Directory.CreateDirectory(target);
+            var path = Path.Combine(target, name);
             var isNew = !File.Exists(path);
             if (isNew)
             {
-                if (Names().Count >= MaxScripts) throw new InvalidDataException(T("Mehr als {0} Skripte je Netz gehen nicht.", MaxScripts));
-                var disabled = Disabled();
-                disabled.Add(name);
-                SaveDisabled(disabled);
+                if (Names(target).Count >= MaxScripts) throw new InvalidDataException(T("Mehr als {0} gemeinsame Skripte gehen nicht.", MaxScripts));
+                Forget(name);
             }
-            var next = Path.Combine(Folder, ".neu");
+            var next = Path.Combine(target, ".neu");
             File.WriteAllText(next, text);
             File.Move(next, path, overwrite: true);
-            if (!isNew && !Disabled().Contains(name)) Reload();
-            return isNew;
+            if (own && !Lines(DisabledFile).Contains(name)) Reload();
+            return (isNew, !own);
         }
     }
 
-    public void Delete(string name)
+    /// <returns>Ob es ein gemeinsames war, dann ist es für alle weg.</returns>
+    public bool Delete(string name)
     {
         lock (_files)
         {
-            File.Delete(Existing(name));
-            var disabled = Disabled();
-            if (disabled.Remove(name)) SaveDisabled(disabled);
+            var path = Existing(name);
+            var isShared = IsShared(name);
+            File.Delete(path);
+            if (isShared) Forget(name);
+            else
+            {
+                var disabled = Lines(DisabledFile);
+                if (disabled.Remove(name)) Save(DisabledFile, disabled);
+            }
             Reload();
+            return isShared;
         }
     }
 
-    /// <summary>Startet oder hält ein Skript an. Das gilt auch nach einem Neustart des Bouncers.</summary>
+    /// <summary>Startet oder hält ein Skript für dieses Netz an. Das gilt auch nach einem Neustart des Bouncers.</summary>
     public void SetActive(string name, bool active)
     {
         lock (_files)
         {
             Existing(name);
-            var disabled = Disabled();
-            if (active ? disabled.Remove(name) : disabled.Add(name))
+            var isShared = IsShared(name);
+            var file = isShared ? EnabledFile : DisabledFile;
+            var names = Lines(file);
+            if (active == isShared ? names.Add(name) : names.Remove(name))
             {
-                SaveDisabled(disabled);
+                Directory.CreateDirectory(Folder);
+                Save(file, names);
                 Reload();
             }
+        }
+    }
+
+    /// <summary>Ein gemeinsames Skript, das neu kommt oder geht, soll bei niemandem von früher her als gestartet gelten.</summary>
+    private void Forget(string name)
+    {
+        // "scripts/nutzer/netz", auch von Netzen, die es gerade nicht gibt.
+        var all = Path.GetDirectoryName(Path.GetDirectoryName(Folder))!;
+        if (!Directory.Exists(all)) return;
+        foreach (var file in Directory.EnumerateDirectories(all).SelectMany(Directory.EnumerateDirectories).Select(f => Path.Combine(f, EnabledFile)).Where(File.Exists))
+        {
+            var lines = File.ReadAllLines(file);
+            if (lines.Contains(name)) File.WriteAllLines(file, lines.Where(l => l != name));
         }
     }
 
@@ -117,23 +153,26 @@ public sealed class ScriptRunner(BouncerServer server, Network network, string f
     private string Existing(string name)
     {
         CheckName(name);
-        var path = Path.Combine(Folder, name);
+        var path = Path.Combine(IsShared(name) ? shared : Folder, name);
         return File.Exists(path) ? path : throw new InvalidDataException(T("Dieses Skript gibt es nicht."));
     }
 
+    /// <summary>Eine eigene Datei geht vor.</summary>
+    private bool IsShared(string name) => !File.Exists(Path.Combine(Folder, name)) && File.Exists(Path.Combine(shared, name));
+
     private static InvalidDataException TooLong() => new(T("Das Skript ist zu groß (höchstens {0} Zeichen).", MaxScriptLength));
 
-    private List<string> Names() => Directory.Exists(Folder)
-        ? [.. Directory.EnumerateFiles(Folder).Select(f => Path.GetFileName(f)!).Where(f => f[0] != '.' && ScriptManager.LanguageOf(f) is not null).Order(StringComparer.OrdinalIgnoreCase)]
+    private static List<string> Names(string folder) => Directory.Exists(folder)
+        ? [.. Directory.EnumerateFiles(folder).Select(f => Path.GetFileName(f)!).Where(f => f[0] != '.' && ScriptManager.LanguageOf(f) is not null).Order(StringComparer.OrdinalIgnoreCase)]
         : [];
 
-    private HashSet<string> Disabled()
+    private HashSet<string> Lines(string file)
     {
-        var path = Path.Combine(Folder, DisabledFile);
+        var path = Path.Combine(Folder, file);
         return new(File.Exists(path) ? File.ReadAllLines(path).Where(l => l.Length > 0) : [], StringComparer.Ordinal);
     }
 
-    private void SaveDisabled(HashSet<string> names) => File.WriteAllLines(Path.Combine(Folder, DisabledFile), names);
+    private void Save(string file, HashSet<string> names) => File.WriteAllLines(Path.Combine(Folder, file), names);
 
     /// <summary>Ruft einen Befehl auf, den ein Skript angelegt hat, so als hätte ihn jemand im Channel oder Statusfenster getippt.</summary>
     /// <returns>Ob die Skripte gerade laufen.</returns>
@@ -193,7 +232,7 @@ public sealed class ScriptRunner(BouncerServer server, Network network, string f
             ServerPassword = secret,
             UseSasl = false,
         });
-        using var manager = new ScriptManager(Folder, _context, () => session.ActiveConversation);
+        using var manager = new ScriptManager(Folder, _context, () => session.ActiveConversation) { SharedFolder = shared };
         using var connected = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var serving = ServeAsync(listener, secret, connected.Token);
         var welcomed = false;
@@ -204,7 +243,7 @@ public sealed class ScriptRunner(BouncerServer server, Network network, string f
         };
         manager.Changed += () => _errors = manager.Files().Where(f => manager.ErrorOf(f) is not null).ToDictionary(f => f, f => manager.ErrorOf(f)!);
         manager.Attach(session);
-        lock (_files) manager.Load(Disabled());
+        lock (_files) manager.Load([.. List().Where(s => !s.Active).Select(s => s.Name)]);
         var running = session.RunAsync();
         _run = (channel, command, arguments) =>
         {

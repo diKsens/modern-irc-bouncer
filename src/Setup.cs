@@ -16,7 +16,9 @@ public sealed partial class ClientConnection
     {
         Send($":{Network.ServerName} 001 {nick} :{T("Willkommen beim Bouncer")}");
         Send($":{Network.ServerName} 376 {nick} :End of /MOTD command.");
-        Notice(nick, T("Noch kein Netz eingerichtet. Lege eines unter „Bouncer verwalten“ an oder mit /msg *bouncer addnetwork <name> <host> [[+]port] [nick]."));
+        Notice(nick, server.IsAdmin(_account)
+            ? T("Noch kein Netz eingerichtet. Lege eines unter „Bouncer verwalten“ an oder mit /msg *bouncer addnetwork <name> <host> [[+]port] [nick].")
+            : T("Noch kein Netz eingerichtet. Wähle eines unter „Bouncer verwalten“ oder mit /msg *bouncer available und addnetwork <name>."));
     }
 
     private void OnSetupLine(IrcMessage m)

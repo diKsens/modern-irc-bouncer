@@ -96,7 +96,7 @@ public sealed class ClientTests : IAsyncLifetime
         if (Upstream is null) return;
         var bot = "m" + Random.Shared.Next(10000, 99999);
         var (host, port) = (Upstream.Split(':')[0], int.Parse(Upstream.Split(':')[1]));
-        var users = new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), networks = Array.Empty<object>() } };
+        var users = new[] { new { name = "anna", passwordHash = Passwords.Hash("geheim123"), admin = true, networks = Array.Empty<object>() } };
         var text = JsonSerializer.Serialize(new { listen = new { address = "127.0.0.1", port = 6697 }, users, dcc = new { address = "" } });
         var path = Path.Combine(_folder, "bouncer.json");
         File.WriteAllText(path, text);

@@ -13,7 +13,7 @@ public sealed class Cli(TextWriter output, TextWriter errors, Func<string, strin
     /// <summary>Befehle, die eine Konfiguration brauchen.</summary>
     private static readonly string[] Commands =
     [
-        "status", "users", "adduser", "deluser", "passwd", "pair", "devices", "revoke", "cert", "trust", "networks", "addnetwork",
+        "status", "users", "adduser", "deluser", "passwd", "pair", "devices", "revoke", "cert", "trust", "admin", "networks", "addnetwork",
         "delnetwork", "connect", "disconnect", "reconnect", "scripts", "check", "backup", "restore",
     ];
 
@@ -124,11 +124,12 @@ public sealed class Cli(TextWriter output, TextWriter errors, Func<string, strin
                 var (from, net) = Target(a);
                 Ask(new() { ["op"] = "reconnect", ["user"] = from, ["network"] = net });
                 return Done(T("{0}/{1} verbindet neu.", from, net));
-            case ("scripts", 2) when a[1] is "on" or "off" && !a[0].Contains('/'):
-                Admin.AllowScripts(_config, a[0], a[1] == "on");
+            // "scripts nutzer on|off" hieß das früher.
+            case ("admin" or "scripts", 2) when a[1] is "on" or "off" && !a[0].Contains('/'):
+                Admin.SetAdmin(_config, a[0], a[1] == "on");
                 return Done(a[1] == "on"
-                    ? T("{0} darf jetzt Skripte verwalten. Sie laufen mit den Rechten des Bouncers und können alle seine Daten lesen.", a[0])
-                    : T("{0} darf keine Skripte mehr verwalten. Vorhandene Skripte laufen weiter.", a[0]));
+                    ? T("{0} ist jetzt Admin: Netze anlegen und Skripte verwalten. Skripte laufen mit den Rechten des Bouncers und können alle seine Daten lesen.", a[0])
+                    : T("{0} ist kein Admin mehr. Vorhandene Netze und Skripte laufen weiter.", a[0]));
             case ("scripts", >= 1 and <= 3) when a[0].Contains('/'): return Scripts(a);
             case ("check", 0): return Check();
             case ("backup", 0 or 1):
@@ -246,13 +247,13 @@ public sealed class Cli(TextWriter output, TextWriter errors, Func<string, strin
                 ["users"] = new JsonArray([.. config.Users.Select(u => (JsonNode)new JsonObject
                 {
                     ["name"] = u.Name, ["password"] = u.PasswordHash.Length > 0, ["certificates"] = u.Certificates.Count,
-                    ["devices"] = devices.List(u.Name).Count, ["networks"] = u.Networks.Count, ["manageScripts"] = u.ManageScripts,
+                    ["devices"] = devices.List(u.Name).Count, ["networks"] = u.Networks.Count, ["admin"] = u.IsAdmin,
                 })]),
             });
             return 0;
         }
-        Table([[T("NUTZER"), T("PASSWORT"), T("GERÄTE"), T("NETZE"), T("SKRIPTE VERWALTEN")],
-            .. config.Users.Select(u => new[] { u.Name, YesNo(u.PasswordHash.Length > 0), (u.Certificates.Count + devices.List(u.Name).Count).ToString(), u.Networks.Count.ToString(), YesNo(u.ManageScripts) })]);
+        Table([[T("NUTZER"), T("PASSWORT"), T("GERÄTE"), T("NETZE"), "ADMIN"],
+            .. config.Users.Select(u => new[] { u.Name, YesNo(u.PasswordHash.Length > 0), (u.Certificates.Count + devices.List(u.Name).Count).ToString(), u.Networks.Count.ToString(), YesNo(u.IsAdmin) })]);
         return 0;
     }
 
@@ -422,7 +423,7 @@ public sealed class Cli(TextWriter output, TextWriter errors, Func<string, strin
             ("revoke user device", T("Gerät sperren")),
             ("cert user [file.pem]", T("Client-Zertifikat erzeugen und hinterlegen")),
             ("trust user fingerprint|file.pem [name]", T("Vorhandenes Zertifikat hinterlegen")),
-            ("scripts user on|off", T("Skripte aus dem Client verwalten erlauben")));
+            ("admin user on|off", T("Darf Netze anlegen und Skripte verwalten")));
         Group(T("Netze"),
             ("networks [user]", T("Eingerichtete Netze")),
             ("addnetwork user network server[:port] nick", T("Netz anlegen und verbinden")),
