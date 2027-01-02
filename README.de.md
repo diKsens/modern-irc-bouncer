@@ -99,7 +99,7 @@ docker compose exec bouncer bouncer help      # alle Befehle
 | Bereich | Befehle |
 |---|---|
 | Überblick | `status` |
-| Nutzer | `users`, `adduser`, `deluser`, `passwd`, `pair`, `devices`, `revoke`, `cert`, `trust`, `scripts <nutzer> on\|off` |
+| Nutzer | `users`, `adduser`, `deluser`, `passwd`, `pair`, `devices`, `revoke`, `cert`, `trust`, `admin <nutzer> on\|off` |
 | Netze | `networks`, `addnetwork`, `delnetwork`, `connect`, `disconnect`, `reconnect` |
 | Skripte | `scripts <nutzer>/<netz> [list\|start <datei>\|stop <datei>\|reload]` |
 | Wartung | `check`, `backup`, `restore`, `hash`, `fingerprint`, `version` |
@@ -111,6 +111,23 @@ docker compose exec bouncer bouncer help      # alle Befehle
 - `--json` gibt die Antwort für eigene Skripte aus.
 - Die Ausgabe ist englisch. Für Deutsch in `compose.override.yml` beim Dienst `environment: { LANG: de_DE.UTF-8 }` eintragen.
 - Ohne Docker: `modern-irc-bouncer status data/bouncer.json`, oder die Variable `MODERNIRC_CONFIG` setzen.
+
+## Admin und andere Nutzer
+
+Der Admin ist, wer den Bouncer verwaltet. Der erste mit `adduser` angelegte Nutzer ist es, weitere macht man auf dem Server dazu:
+
+```sh
+docker compose exec bouncer bouncer admin <nutzer> on
+```
+
+| | Admin | Andere Nutzer |
+|---|---|---|
+| Netze | legt neue an, legt Server und Ersatzserver fest | wählen aus den Netzen der Admins, mit eigenem Nick, Passwort und Channels |
+| Skripte | lädt sie hoch, bearbeitet und löscht sie | starten und halten sie an, jeder für sich |
+
+Zur Auswahl stehen alle Netze, die ein Admin eingerichtet hat, auch solche in seinem eigenen Netzwerk. Ändert er dort die Serveradresse, gilt das auch für alle, die das Netz gewählt haben; ihre gespeicherten Passwörter werden dabei gelöscht. Entfernt oder benennt er ein Netz um, behalten die anderen ihres.
+
+**Beim Aktualisieren:** Wer vorher Skripte verwalten durfte, ist Admin. War das niemand, setze den Admin einmal mit dem Befehl oben. Vorhandene Netze und Skripte laufen unverändert weiter.
 
 ## Client-Zertifikat von Hand
 
@@ -143,16 +160,17 @@ Du brauchst dafür beim Dienst die Berechtigung für den Channel. `accountPasswo
 
 Änderungen an `bouncer.json`, auch durch `adduser`, übernimmt der Bouncer nach wenigen Sekunden. Nur betroffene Netze verbinden neu. `listen`, `dcc`, `ident` und `previews` gelten erst nach einem Neustart, eine fehlerhafte Datei ändert nichts.
 
-Modern IRC Client kann Netze, Channels, Auto-OP, Away, Ersatzserver (`fallbacks`), Geräte und Skripte auch aus dem Client verwalten. Jeder Nutzer sieht nur seine eigenen Netze, Passwörter gibt der Bouncer nie heraus. Ändert sich die Serveradresse, müssen sie neu eingegeben werden. Dabei schreibt der Bouncer `bouncer.json` neu (ohne Kommentare, die vorige Fassung bleibt als `.bak`). Wer sich anmelden darf, kann den Bouncer mit beliebigen Serveradressen verbinden, gib Zugänge also nur Leuten, denen du vertraust.
+Modern IRC Client kann Netze, Channels, Auto-OP, Away, Ersatzserver (`fallbacks`), Geräte und Skripte auch aus dem Client verwalten. Jeder Nutzer sieht nur seine eigenen Netze, Passwörter gibt der Bouncer nie heraus. Ändert sich die Serveradresse, müssen sie neu eingegeben werden. Dabei schreibt der Bouncer `bouncer.json` neu (ohne Kommentare, die vorige Fassung bleibt als `.bak`). Neue Netze und Server legt nur der [Admin](#admin-und-andere-nutzer) fest.
 
 Dasselbe geht aus jedem IRC-Client mit `/msg *bouncer`, ähnlich wie bei ZNC. Die Befehle gelten für das Netz, mit dem du gerade verbunden bist.
 
 | Befehl | Wirkung |
 |---|---|
 | `help`, `networks`, `status` | Alle Befehle, alle Netze, Stand dieses Netzes |
-| `addnetwork <name> <host> [[+]port] [nick]` | Neues Netz; `+` steht für TLS, ohne Port 6697 mit TLS |
+| `available`, `addnetwork <name> [nick]` | Netze zur Auswahl zeigen und eines davon anlegen |
+| `addnetwork <name> <host> [[+]port] [nick]` | Neues Netz, nur Admin; `+` steht für TLS, ohne Port 6697 mit TLS |
 | `delnetwork <name>`, `rename <name>` | Entfernen oder umbenennen |
-| `setserver`, `addserver`, `delserver` | Server und Ersatzserver, Port wie oben |
+| `setserver`, `addserver`, `delserver` | Server und Ersatzserver, Port wie oben, nur Admin |
 | `join #channel [schlüssel]`, `part #channel`, `reconnect` | Channels und Verbindung |
 | `autoop add\|remove #channel` | Operator holen lassen |
 | `unset password\|serverpassword\|account\|realname` | Gespeichertes löschen |
@@ -180,15 +198,11 @@ Die Skripte reagieren nicht auf das, was deine eigenen Geräte schreiben, und be
 
 ### Skripte vom Client aus verwalten
 
-Modern IRC Client kann diese Skripte hochladen, bearbeiten, löschen, starten, anhalten und neu laden („Bouncer verwalten“, Reiter „Skripte“). Hochladen und Bearbeiten ist ab Werk aus, denn Skripte laufen mit den Rechten des Bouncers: Wer eines hochladen kann, kann `bouncer.json`, die Nachrichten aller Nutzer und alles lesen, was der Bouncer lesen kann. Schalte es auf dem Server nur für Leute frei, denen du so weit vertraust:
+Modern IRC Client zeigt die Skripte unter „Bouncer verwalten“, Reiter „Skripte“. Jeder kann sie dort für sich starten, anhalten und neu laden. Hochladen, Bearbeiten und Löschen kann nur der [Admin](#admin-und-andere-nutzer), denn Skripte laufen mit den Rechten des Bouncers: Wer eines hochladen kann, kann `bouncer.json`, die Nachrichten aller Nutzer und alles lesen, was der Bouncer lesen kann.
 
-```
-modern-irc-bouncer scripts bouncer.json <nutzer> on
-```
+Hochgeladene Skripte liegen in `data/shared-scripts/` und stehen allen Nutzern zur Wahl. Sie bleiben angehalten, bis man sie startet.
 
-Mit Docker: `docker compose exec bouncer bouncer scripts <nutzer> on`. Aus dem Client hochgeladene Skripte bleiben angehalten, bis du sie startest.
-
-Du kannst Dateien weiterhin selbst in den gemounteten Ordner `data/scripts/<nutzer>/<netz>/` legen; sie laufen ohne die Freigabe oben und erscheinen im Client. Damit der Client sie auch ändern kann, müssen die Ordner dem Nutzer des Containers gehören (`sudo chown -R 1654 data/scripts`).
+Du kannst Dateien auch selbst ablegen: in `data/shared-scripts/` für alle, in `data/scripts/<nutzer>/<netz>/` nur für ein Netz (diese laufen sofort). Damit der Client sie ändern kann, müssen die Ordner dem Nutzer des Containers gehören (`sudo chown -R 1654 data`).
 
 ## DCC-Relais
 

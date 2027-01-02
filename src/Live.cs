@@ -30,7 +30,7 @@ public sealed partial class BouncerServer
     {
         var network = new Network(user, config, _store, _dataFolder, Relay, Sync(user)) { Ident = Ident };
         var folder = Path.Combine(_dataFolder, "scripts", user.ToLowerInvariant(), config.Name.ToLowerInvariant());
-        network.Scripts = new ScriptRunner(this, network, folder, $"{user}/{config.Name}".ToLowerInvariant());
+        network.Scripts = new ScriptRunner(this, network, folder, Path.Combine(_dataFolder, SharedScripts), $"{user}/{config.Name}".ToLowerInvariant());
         return network;
     }
 

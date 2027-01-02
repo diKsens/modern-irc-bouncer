@@ -8,13 +8,15 @@ namespace IrcClient.Bouncer;
 /// <summary>
 /// Verwaltung aus dem Client: "ADMIN nummer weitere JSON-Stück" an *modernirc, die Antwort kommt in derselben Form.
 /// Jeder Nutzer sieht und ändert nur seine eigenen Netze. Passwörter werden angenommen, aber nie herausgegeben.
+/// Neue Netze und Server legt nur ein Admin fest, alle anderen wählen aus dessen Netzen.
 /// </summary>
 public sealed partial class BouncerServer
 {
     private const int ChunkLength = 350;
     private const int MaxRequest = 16 * 1024;
-    /// <summary>So viele Netze kann ein eingeschränkter Nutzer vom Gerät aus höchstens haben.</summary>
-    internal const int MaxDeviceNetworks = 20;
+    internal const string SharedScripts = "shared-scripts";
+    /// <summary>Was die Adresse eines Netzes ausmacht.</summary>
+    private static readonly string[] ServerFields = ["host", "port", "tls", "fallbacks"];
     /// <summary>Wer Skripte hochladen darf, braucht mehr: ein ganzes Skript, im schlimmsten Fall jedes Zeichen als \u….</summary>
     private const int MaxScriptRequest = 6 * ScriptRunner.MaxScriptLength + MaxRequest;
 
@@ -35,7 +37,7 @@ public sealed partial class BouncerServer
             request.Id = id;
             request.Text.Clear();
         }
-        if (request.Text.Length + chunk.Length > (MayManageScripts(client.Account) ? MaxScriptRequest : MaxRequest))
+        if (request.Text.Length + chunk.Length > (IsAdmin(client.Account) ? MaxScriptRequest : MaxRequest))
         {
             request.Id = "";
             Answer(client, nick, id, Failure(T("Die Anfrage ist zu groß.")));
@@ -65,13 +67,27 @@ public sealed partial class BouncerServer
         Answer(client, current?.Nick ?? nick, id, answer);
     }
 
-    private bool MayManageScripts(string user) => _users.TryGetValue(user, out var u) && u.User.ManageScripts;
+    internal bool IsAdmin(string user) => _users.TryGetValue(user, out var u) && u.User.IsAdmin;
 
-    /// <summary>
-    /// Teilen sich mehrere den Bouncer, soll keiner damit ins Netz des Servers greifen oder beliebig viele Verbindungen
-    /// aufbauen. Wer Skripte verwalten darf, kann das ohnehin, und auf der Kommandozeile gilt keine Grenze.
-    /// </summary>
-    private bool Restricted(string user) => _users.Count > 1 && !MayManageScripts(user);
+    /// <summary>Die Netze zur Auswahl: alle der Admins. Bei gleichem Namen gilt der erste.</summary>
+    private IReadOnlyList<NetworkConfig> Offered() => [.. _users.Values.Where(u => u.User.IsAdmin).OrderBy(u => u.User.Name, StringComparer.OrdinalIgnoreCase)
+        .SelectMany(u => u.User.Networks).DistinctBy(n => n.Name, StringComparer.OrdinalIgnoreCase)];
+
+    private static JsonObject ServerOf(NetworkConfig network) => new()
+    {
+        ["host"] = network.Host, ["port"] = network.Port, ["tls"] = network.Tls,
+        ["fallbacks"] = new JsonArray([.. network.Fallbacks.Select(f => (JsonNode)new JsonObject { ["host"] = f.Host, ["port"] = f.Port, ["tls"] = f.Tls })]),
+    };
+
+    /// <summary>Ob die Anfrage eine andere Adresse verlangt als <paramref name="server"/>.</summary>
+    private static bool OtherServer(JsonObject asked, JsonObject server) => ServerFields.Any(k => asked.ContainsKey(k) && !JsonNode.DeepEquals(asked[k], server[k]));
+
+    private InvalidDataException AdminOnly()
+    {
+        var names = string.Join(' ', Offered().Select(n => n.Name));
+        return new(names.Length > 0 ? T("Server und neue Netze legt nur der Admin fest. Zur Auswahl stehen: {0}", names)
+            : T("Server und neue Netze legt nur der Admin fest, und er hat noch keines zur Auswahl gestellt."));
+    }
 
     private static JsonObject Failure(string error) => new() { ["ok"] = false, ["error"] = error };
 
@@ -94,8 +110,13 @@ public sealed partial class BouncerServer
             ? network : throw new InvalidDataException(T("Dieses Netz gibt es nicht."));
         var ok = new JsonObject { ["ok"] = true };
         ScriptRunner Scripts() => Found().Scripts ?? throw new InvalidDataException(T("Ungültige Anfrage"));
-        ScriptRunner Writable() => MayManageScripts(user) ? Scripts()
-            : throw new InvalidDataException(T("Skripte verwalten ist für dich nicht freigeschaltet. Auf dem Server: modern-irc-bouncer scripts bouncer.json {0} on", user));
+        ScriptRunner Writable() => IsAdmin(user) ? Scripts()
+            : throw new InvalidDataException(T("Skripte hinzufügen und ändern kann nur der Admin. Auf dem Server: modern-irc-bouncer admin bouncer.json {0} on", user));
+        // Ein gemeinsames Skript läuft in vielen Netzen.
+        void ReloadEverywhere()
+        {
+            foreach (var network in Networks) network.Scripts?.Reload();
+        }
 
         switch (Text("op"))
         {
@@ -103,18 +124,35 @@ public sealed partial class BouncerServer
                 ok["networks"] = new JsonArray([.. _users[user].Networks.Values.Select(n => (JsonNode)n.Describe())]);
                 ok["devices"] = new JsonArray([.. Devices.List(user).Select(d => (JsonNode)new JsonObject
                     { ["name"] = d.Name, ["added"] = d.Added.ToString("O"), ["current"] = d.Fingerprint == client.Fingerprint })]);
-                ok["manageScripts"] = MayManageScripts(user);
+                ok["admin"] = IsAdmin(user);
+                // So nennen es ältere Clients.
+                ok["manageScripts"] = IsAdmin(user);
+                ok["available"] = new JsonArray([.. Offered().Select(n =>
+                {
+                    var offered = ServerOf(n);
+                    (offered["name"], offered["opService"], offered["opText"]) = (n.Name, n.OpService, n.OpText);
+                    return (JsonNode)offered;
+                })]);
                 break;
             case "addNetwork":
                 var name = Text("network");
                 if (_users[user].Networks.ContainsKey(name)) throw new InvalidDataException(T("Ein Netz mit diesem Namen gibt es schon."));
-                if (Restricted(user) && _users[user].Networks.Count >= MaxDeviceNetworks)
-                    throw new InvalidDataException(T("Mehr als {0} Netze gehen nur über die Kommandozeile auf dem Server.", MaxDeviceNetworks));
+                var fields = asked;
+                var chosen = Offered().FirstOrDefault(n => n.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                if (!IsAdmin(user) && chosen is null) throw AdminOnly();
+                // Ein Admin ohne Angabe eines Servers wählt ebenfalls aus.
+                if (chosen is not null && (!IsAdmin(user) || !asked.ContainsKey("host")))
+                {
+                    var server = ServerOf(chosen);
+                    if (OtherServer(asked, server)) throw AdminOnly();
+                    (name, server["opService"], server["opText"]) = (chosen.Name, chosen.OpService, chosen.OpText);
+                    foreach (var (key, value) in asked) server[key] = value?.DeepClone();
+                    fields = server;
+                }
                 Change(user, networks =>
                 {
                     var node = new JsonObject { ["name"] = name };
-                    Fill(node, asked);
-                    if (Restricted(user)) node["publicOnly"] = true;
+                    Fill(node, fields);
                     networks.Add((JsonNode)node);
                 });
                 break;
@@ -151,7 +189,7 @@ public sealed partial class BouncerServer
                 Found().Scripts?.Reload();
                 break;
             case "listScripts":
-                ok["scripts"] = new JsonArray([.. Scripts().List().Select(s => (JsonNode)new JsonObject { ["name"] = s.Name, ["active"] = s.Active, ["error"] = s.Error })]);
+                ok["scripts"] = new JsonArray([.. Scripts().List().Select(s => (JsonNode)new JsonObject { ["name"] = s.Name, ["active"] = s.Active, ["error"] = s.Error, ["shared"] = s.Shared })]);
                 break;
             case "setScript":
                 Scripts().SetActive(Text("name"), asked["active"]?.GetValue<bool>() ?? throw new InvalidDataException(T("Ungültige Anfrage")));
@@ -164,11 +202,13 @@ public sealed partial class BouncerServer
                 // Ohne "replace" bleibt ein vorhandenes Skript, so überschreibt das Hochladen nichts aus Versehen.
                 if (asked["replace"]?.GetValue<bool>() != true && Writable().List().Any(s => s.Name == Text("name")))
                     throw new InvalidDataException(T("Ein Skript mit diesem Namen gibt es schon."));
-                ok["created"] = Writable().Write(Text("name"), written);
+                var (created, isShared) = Writable().Write(Text("name"), written);
+                ok["created"] = created;
+                if (isShared) ReloadEverywhere();
                 Log.Write(T("{0}/{1}: Skript {2} gespeichert.", user, Text("network"), Text("name")));
                 break;
             case "deleteScript":
-                Writable().Delete(Text("name"));
+                if (Writable().Delete(Text("name"))) ReloadEverywhere();
                 Log.Write(T("{0}/{1}: Skript {2} gelöscht.", user, Text("network"), Text("name")));
                 break;
             default:
@@ -187,30 +227,52 @@ public sealed partial class BouncerServer
         var old = network.Name;
         var name = asked["newName"]?.GetValue<string>() is { Length: > 0 } renamed ? renamed : old;
         var renames = name != old;
+        var admin = IsAdmin(user);
+        if (!admin)
+        {
+            var own = ServerOf(_users[user].User.Networks.First(n => n.Name == old));
+            if (renames || OtherServer(asked, own)) throw AdminOnly();
+        }
         if (renames && !name.Equals(old, StringComparison.OrdinalIgnoreCase) && _users[user].Networks.ContainsKey(name))
             throw new InvalidDataException(T("Ein Netz mit diesem Namen gibt es schon."));
 
-        Change(user, networks =>
+        ChangeAll(users =>
         {
-            var node = NodeOf(networks, old);
+            var node = NodeOf(NetworksOf(users, user), old);
             var before = Servers(node);
             Fill(node, asked);
             node["name"] = name;
-            // Ein gekapertes Gerät soll gespeicherte Passwörter nicht an einen eigenen Server schicken lassen können.
-            if (Servers(node) != before)
-            {
-                Set(node, "publicOnly", Restricted(user) ? true : null);
-                foreach (var secret in (string[])["accountPassword", "serverPassword"])
-                    if (!asked.ContainsKey(secret)) Set(node, secret, null);
-                Set(node, "perform", null);
-                // In Regeln kann ein Passwort fest im Text stehen. Nur die mit dem Platzhalter bleiben.
-                if (Get(node, "rules") is JsonArray rules)
-                    foreach (var rule in rules.OfType<JsonObject>().Where(r => Get(r, "text")?.GetValue<string>().Contains("$passwort") != true).ToList())
-                        rules.Remove(rule);
-            }
+            var after = Servers(node);
+            if (after == before) return;
+            Set(node, "publicOnly", null);
+            ForgetSecrets(node, asked);
+            if (!admin) return;
+            // Wer dasselbe Netz gewählt hat, zieht mit um.
+            foreach (var other in users.OfType<JsonObject>().Where(u => Get(u, "networks") is JsonArray))
+                foreach (var copy in ((JsonArray)Get(other, "networks")!).OfType<JsonObject>()
+                    .Where(n => n != node && string.Equals(Get(n, "name")?.GetValue<string>(), old, StringComparison.OrdinalIgnoreCase) && Servers(n) == before).ToList())
+                {
+                    foreach (var key in ServerFields) Set(copy, key, Get(node, key)?.DeepClone());
+                    Set(copy, "publicOnly", null);
+                    ForgetSecrets(copy, []);
+                }
         }, renames ? () => Move(user, network, name) : null);
 
-        static string Servers(JsonObject node) => string.Join('|', new[] { "host", "port", "tls", "fallbacks" }.Select(k => Get(node, k)?.ToJsonString() ?? ""));
+        // Fehlende Angaben zählen wie ihre Vorgabe.
+        static string Servers(JsonObject node) => string.Join('|', Get(node, "host")?.ToJsonString(), Get(node, "port")?.ToJsonString() ?? "6697",
+            Get(node, "tls")?.ToJsonString() ?? "true", Get(node, "fallbacks") is JsonArray { Count: > 0 } spare ? spare.ToJsonString() : "");
+    }
+
+    /// <summary>Ein gekapertes Gerät soll gespeicherte Passwörter nicht an einen eigenen Server schicken lassen können.</summary>
+    private static void ForgetSecrets(JsonObject node, JsonObject asked)
+    {
+        foreach (var secret in (string[])["accountPassword", "serverPassword"])
+            if (!asked.ContainsKey(secret)) Set(node, secret, null);
+        Set(node, "perform", null);
+        // In Regeln kann ein Passwort fest im Text stehen. Nur die mit dem Platzhalter bleiben.
+        if (Get(node, "rules") is JsonArray rules)
+            foreach (var rule in rules.OfType<JsonObject>().Where(r => Get(r, "text")?.GetValue<string>().Contains("$passwort") != true).ToList())
+                rules.Remove(rule);
     }
 
     /// <summary>Beim Umbenennen ziehen Archiv, Dateien, Channels und Skripte mit.</summary>
@@ -251,16 +313,23 @@ public sealed partial class BouncerServer
     private static JsonObject NodeOf(JsonArray networks, string name) =>
         networks.OfType<JsonObject>().First(n => string.Equals(Get(n, "name")?.GetValue<string>(), name, StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>Ändert die Netze eines Nutzers in der Datei und übernimmt sie. Ist das Ergebnis ungültig, bleibt alles, wie es war.</summary>
+    private static JsonArray NetworksOf(JsonArray users, string user)
+    {
+        var node = users.OfType<JsonObject>().First(u => string.Equals(Get(u, "name")?.GetValue<string>(), user, StringComparison.OrdinalIgnoreCase));
+        if (Get(node, "networks") is not JsonArray networks) node["networks"] = networks = [];
+        return networks;
+    }
+
+    private void Change(string user, Action<JsonArray> change) => ChangeAll(users => change(NetworksOf(users, user)));
+
+    /// <summary>Ändert die Nutzer in der Datei und übernimmt sie. Ist das Ergebnis ungültig, bleibt alles, wie es war.</summary>
     /// <param name="before">Läuft, wenn das Ergebnis gültig ist, und vor dem Übernehmen.</param>
-    private void Change(string user, Action<JsonArray> change, Action? before = null)
+    private void ChangeAll(Action<JsonArray> change, Action? before = null)
     {
         var path = ConfigPath ?? throw new InvalidDataException(T("Ungültige Anfrage"));
         using var locked = ConfigFile.Lock(path);
         var root = JsonNode.Parse(File.ReadAllText(path), documentOptions: new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })!.AsObject();
-        var node = Get(root, "users")!.AsArray().OfType<JsonObject>().First(u => string.Equals(Get(u, "name")?.GetValue<string>(), user, StringComparison.OrdinalIgnoreCase));
-        if (Get(node, "networks") is not JsonArray networks) node["networks"] = networks = [];
-        change(networks);
+        change(Get(root, "users")!.AsArray());
 
         var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         var config = BouncerConfig.Parse(text);

@@ -22,6 +22,8 @@ public static class Admin
         if (user is null)
         {
             user = new JsonObject { ["name"] = name, ["passwordHash"] = password.Length > 0 ? Passwords.Hash(password) : "", ["networks"] = new JsonArray() };
+            // Wer den Bouncer einrichtet, verwaltet ihn auch.
+            if (users.Count == 0) user["admin"] = true;
             users.Add((JsonNode)user);
         }
         else if (network is null) throw new InvalidDataException(T("Den Nutzer {0} gibt es schon.", name));
@@ -39,13 +41,14 @@ public static class Admin
         return isNew;
     }
 
-    /// <summary>Erlaubt oder verbietet einem Nutzer, Skripte aus dem Client hochzuladen, zu ändern und zu löschen.</summary>
-    public static void AllowScripts(string configPath, string name, bool allow)
+    /// <summary>Macht einen Nutzer zum Admin oder nimmt ihm das wieder.</summary>
+    public static void SetAdmin(string configPath, string name, bool allow)
     {
         using var locked = ConfigFile.Lock(configPath);
         var (root, users) = Load(configPath);
         var user = Find(users, name) ?? throw new InvalidDataException(T("Den Nutzer {0} gibt es nicht.", name));
-        Set(user, "manageScripts", allow ? true : null);
+        Set(user, "admin", allow ? true : null);
+        Set(user, "manageScripts", null);
         Save(configPath, root);
     }
 

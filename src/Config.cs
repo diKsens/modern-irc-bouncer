@@ -103,10 +103,15 @@ public sealed class UserConfig
     /// <summary>SHA-256-Fingerabdrücke der Client-Zertifikate.</summary>
     public List<string> Certificates { get; set; } = [];
     /// <summary>
-    /// Ob der Nutzer Skripte hochladen, lesen, ändern und löschen darf. Skripte laufen mit den Rechten des Bouncers,
-    /// deshalb ab Werk aus und nur auf dem Server einstellbar.
+    /// Nur ein Admin legt Netze an und lädt Skripte hoch, liest, ändert und löscht sie. Alle anderen wählen aus den Netzen
+    /// der Admins und starten vorhandene Skripte. Skripte laufen mit den Rechten des Bouncers, deshalb ist das nur auf dem
+    /// Server einstellbar.
     /// </summary>
+    public bool Admin { get; set; }
+    /// <summary>Früherer Name dafür. Wer Skripte verwalten durfte, ist weiterhin Admin.</summary>
     public bool ManageScripts { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsAdmin => Admin || ManageScripts;
     public List<NetworkConfig> Networks { get; set; } = [];
 }
 

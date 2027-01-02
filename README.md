@@ -99,7 +99,7 @@ docker compose exec bouncer bouncer help      # all commands
 | Area | Commands |
 |---|---|
 | Overview | `status` |
-| Users | `users`, `adduser`, `deluser`, `passwd`, `pair`, `devices`, `revoke`, `cert`, `trust`, `scripts <user> on\|off` |
+| Users | `users`, `adduser`, `deluser`, `passwd`, `pair`, `devices`, `revoke`, `cert`, `trust`, `admin <user> on\|off` |
 | Networks | `networks`, `addnetwork`, `delnetwork`, `connect`, `disconnect`, `reconnect` |
 | Scripts | `scripts <user>/<network> [list\|start <file>\|stop <file>\|reload]` |
 | Maintenance | `check`, `backup`, `restore`, `hash`, `fingerprint`, `version` |
@@ -111,9 +111,22 @@ docker compose exec bouncer bouncer help      # all commands
 - `--json` prints the answer for your own scripts.
 - Without Docker: `modern-irc-bouncer status data/bouncer.json`, or set `MODERNIRC_CONFIG`.
 
-## Sharing the bouncer
+## Admin and other users
 
-With more than one user, a user who may not manage scripts can add up to 20 networks from a device, and the servers chosen that way must be public internet addresses. The bouncer marks them with `publicOnly` in `bouncer.json`. To allow a server on your own network, add it on the command line or remove that mark.
+The admin manages the bouncer. The first user created with `adduser` is one, more are made on the server:
+
+```sh
+docker compose exec bouncer bouncer admin <user> on
+```
+
+| | Admin | Other users |
+|---|---|---|
+| Networks | adds new ones and sets servers and fallback servers | choose from the admins' networks, with their own nick, password and channels |
+| Scripts | uploads, edits and deletes them | start and stop them, each for themselves |
+
+Every network an admin has set up can be chosen, including ones on the admin's own network. When the admin changes its server address, that also applies to everyone who chose the network, and their saved passwords are deleted. If the admin removes or renames a network, the others keep theirs.
+
+**When updating:** whoever could manage scripts before is an admin. If nobody could, set the admin once with the command above. Existing networks and scripts keep running.
 
 ## Client certificate by hand
 
@@ -146,16 +159,17 @@ The service has to grant you that right for the channel. `accountPassword` is st
 
 The bouncer picks up changes to `bouncer.json`, including those made by `adduser`, within a few seconds. Only the affected networks reconnect. `listen`, `dcc`, `ident` and `previews` apply after a restart; a broken file changes nothing.
 
-Modern IRC Client can also manage networks, channels, auto-op, away, fallback servers (`fallbacks`), devices and scripts. Each user only sees their own networks, and the bouncer never hands out passwords. When the server address changes they have to be entered again. Doing this rewrites `bouncer.json` (without comments, the previous version is kept as `.bak`). Anyone who can log in can point the bouncer at any server address, so only give accounts to people you trust.
+Modern IRC Client can also manage networks, channels, auto-op, away, fallback servers (`fallbacks`), devices and scripts. Each user only sees their own networks, and the bouncer never hands out passwords. When the server address changes they have to be entered again. Doing this rewrites `bouncer.json` (without comments, the previous version is kept as `.bak`). Only the [admin](#admin-and-other-users) adds new networks and sets servers.
 
 The same works from any IRC client with `/msg *bouncer`, much like ZNC. The commands apply to the network you are connected to.
 
 | Command | Effect |
 |---|---|
 | `help`, `networks`, `status` | All commands, all networks, state of this one |
-| `addnetwork <name> <host> [[+]port] [nick]` | New network; `+` means TLS, without a port 6697 with TLS |
+| `available`, `addnetwork <name> [nick]` | Show the available networks and add one of them |
+| `addnetwork <name> <host> [[+]port] [nick]` | New network, admin only; `+` means TLS, without a port 6697 with TLS |
 | `delnetwork <name>`, `rename <name>` | Remove or rename |
-| `setserver`, `addserver`, `delserver` | Server and fallback servers, same port syntax |
+| `setserver`, `addserver`, `delserver` | Server and fallback servers, same port syntax, admin only |
 | `join #channel [key]`, `part #channel`, `reconnect` | Channels and connection |
 | `autoop add\|remove #channel` | Get operator status |
 | `unset password\|serverpassword\|account\|realname` | Delete a saved value |
@@ -183,15 +197,11 @@ Scripts do not react to what your own devices write and do not answer CTCP. Put 
 
 ### Managing scripts from the client
 
-Modern IRC Client can upload, edit, delete, start, stop and reload these scripts (“Manage bouncer”, tab “Scripts”). Uploading and editing is off by default, because scripts run with the bouncer's rights: whoever can upload one can read `bouncer.json`, every user's messages and anything else the bouncer can. Enable it on the server for people you trust that far:
+Modern IRC Client lists the scripts under “Manage bouncer”, tab “Scripts”. Everyone can start, stop and reload them there for themselves. Only the [admin](#admin-and-other-users) can upload, edit and delete them, because scripts run with the bouncer's rights: whoever can upload one can read `bouncer.json`, every user's messages and anything else the bouncer can.
 
-```
-modern-irc-bouncer scripts bouncer.json <user> on
-```
+Uploaded scripts live in `data/shared-scripts/` and are offered to all users. They stay stopped until started.
 
-With Docker: `docker compose exec bouncer bouncer scripts <user> on`. New scripts uploaded from the client stay stopped until you start them.
-
-You can still copy files into the mounted folder `data/scripts/<user>/<network>/` yourself; they run without the permission above and show up in the client. So that the client can change them too, the folders must belong to the container user (`sudo chown -R 1654 data/scripts`).
+You can also copy files in yourself: into `data/shared-scripts/` for everyone, into `data/scripts/<user>/<network>/` for one network only (these run right away). So that the client can change them, the folders must belong to the container user (`sudo chown -R 1654 data`).
 
 ## DCC relay
 

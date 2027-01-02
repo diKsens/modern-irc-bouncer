@@ -14,7 +14,7 @@ public static class Backup
     private const string Staging = ".restore";
     private const string Previous = "before-restore-";
 
-    private static readonly string[] Folders = ["users", "scripts", "sync", "removed", "client-certs", "archive", "files"];
+    private static readonly string[] Folders = ["users", "scripts", "shared-scripts", "sync", "removed", "client-certs", "archive", "files"];
     private static readonly string[] Files = ["devices.json", "pairing.json", "channels.json"];
 
     /// <summary>Die Ordner und Dateien oben im Datenordner, die dem Bouncer gehören.</summary>
